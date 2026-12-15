@@ -50,6 +50,7 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(manifest["files"][rel]["sha256"], sha256_file(root / rel))
         self.assertEqual(manifest["files"]["scripts/git-hooks/pre-commit"]["mode"], "0755")
         self.assertEqual(manifest["files"]["scripts/doc_health.py"]["mode"], "0755")
+        self.assertEqual(manifest["files"]["scripts/docgov_hook.py"]["mode"], "0755")
 
     def test_doctor_clean_then_reports_managed_drift(self):
         tmp, root = make_project()

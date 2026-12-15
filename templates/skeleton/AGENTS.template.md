@@ -33,6 +33,7 @@
 - 测试：未配置（按项目补充）
 - 构建：未配置（按项目补充）
 - lint：未配置（按项目补充）
+- 文档治理：Claude Code / Codex 的 PostToolUse 全局钩子会在编辑后自动执行 `scripts/docgov_hook.py`（防抖）；没有钩子机制的 Agent 收尾前必须运行 `python scripts/docgov_hook.py --full`。
 - 完成声明必须附测试输出、命令退出码或 diff；没跑就写“未运行”和原因。
 
 ## 4. 敏感信息
@@ -56,6 +57,7 @@
 
 ```bash
 python scripts/doc_health.py        # 按 contract.yaml 的 checks 注册表执行全部检查
+python scripts/docgov_hook.py --full  # Agent 编辑钩子同一入口（跳过防抖）
 python scripts/check_contract.py .  # 只跑项目契约检查
 ```
 

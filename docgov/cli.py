@@ -683,6 +683,12 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p = sub.add_parser("doctor", help="诊断安装、清单与检查注册表")
     doctor_p.add_argument("path")
 
+    hook_p = sub.add_parser("hook", help="agent 编辑钩子：防抖执行项目体检")
+    hook_p.add_argument("path", nargs="?")
+    hook_p.add_argument("--debounce", type=float, default=None, help="防抖秒数；0 表示每次都跑")
+    hook_p.add_argument("--full", action="store_true", help="跳过防抖，立即检查")
+    hook_p.add_argument("--quiet", action="store_true", help="失败时不输出报告")
+
     sub.add_parser("version", help="显示版本")
     return parser
 
@@ -705,6 +711,15 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_sync(args)
         if args.command == "doctor":
             return _cmd_doctor(args)
+        if args.command == "hook":
+            from .hook import main as hook_main
+
+            return hook_main(
+                root=Path(args.path) if args.path else None,
+                debounce=args.debounce,
+                force=args.full,
+                quiet=args.quiet,
+            )
         print(f"{TOOL_NAME} {__version__}")
         return 0
     except (OSError, FileNotFoundError) as error:

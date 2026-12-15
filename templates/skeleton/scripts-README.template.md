@@ -6,6 +6,7 @@
 |---|---|---|
 | `check_contract.py` | 项目契约检查单跑入口（由 docgov 托管） | `python scripts/check_contract.py .` |
 | `doc_health.py` | 一键体检入口，按 `contract.yaml` 的 `checks` 注册表执行（由 docgov 托管） | `python scripts/doc_health.py` |
+| `docgov_hook.py` | Agent 编辑钩子入口，读取 PostToolUse JSON 并防抖执行体检（由 docgov 托管） | 由 agent 钩子调用 |
 | `git-hooks/pre-commit` | 提交钩子：项目根识别、分支保护、调用 `doc_health.py`（由 docgov 托管） | 由 `core.hooksPath` 调用 |
 | `git-hooks/deny-branches` | 可选：禁止提交的分支名（每行一个） | 按项目需要创建 |
 

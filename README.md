@@ -9,7 +9,7 @@ review_due: 2027-03-15
 
 项目根文件夹的文档治理工具：**通用基座 + 项目专属检查**，只依赖 Python 标准库（3.10+）。
 
-- 通用基座（本仓库，唯一事实源）：四个内置检查槽位、检查编排器、托管文件清单与同步/诊断命令。
+- 通用基座（本仓库，唯一事实源）：四个内置检查槽位、检查编排器、托管文件清单与同步/诊断命令、Agent 编辑钩子入口。
 - 项目专属逻辑：各项目 `scripts/local/` 下的检查器或文档工具，在项目自己的 `contract.yaml` 显式登记后才执行。
 - 不替项目决定业务语义：知识库、文档中心等专属规则留在项目侧；基础检查只通过 `contract.yaml` 配置范围。
 - 治理单位是项目根文件夹，**不要求项目根是 Git 仓库，子项目/子仓也不要求是 Git 仓库**。Git 只是可选增强：Git 仓库才安装/提示 `pre-commit`，git 子仓才检查未提交状态；非 Git 子项目用 `scan_dirs` 纳入一层扫描。
@@ -20,6 +20,7 @@ review_due: 2027-03-15
 python docgov.py init <项目路径>              # 安装托管基座、生成契约骨架、挂 pre-commit
 cd <项目路径>
 python scripts/doc_health.py                  # 按 contract.yaml 的 checks 注册表体检
+python scripts/docgov_hook.py --full          # Agent 钩子入口，也可手动/无钩子 agent 调用
 ```
 
 已有项目升级或核对托管文件：
@@ -29,6 +30,7 @@ python docgov.py sync <项目路径> --check      # 只查看差异，不写入
 python docgov.py sync <项目路径>              # 同步未被本地改动的托管文件
 python docgov.py doctor <项目路径>            # 诊断安装、清单与检查注册表
 python docgov.py audit <项目路径>             # 审计治理缺口与未登记的本地脚本
+python docgov.py hook <项目路径>              # 防抖执行一次体检（agent 钩子同一入口）
 ```
 
 常用选项：`init --dry-run` 预览；`init --force` 覆盖内容不同的托管文件（不碰其他文件）；`init --no-hooks` 不设钩子；`init --subrepo-hooks` 给项目根下的 git 子仓挂共享 pre-commit（非 Git 子目录不需要提交钩子）；`init --no-docs` 不生成文档中心索引。
@@ -39,12 +41,14 @@ python docgov.py audit <项目路径>             # 审计治理缺口与未登�
 |---|---|
 | `docgov.py` | 命令行入口（init / check / run / audit / sync / doctor） |
 | `docgov/cli.py` | 初始化、审计与命令分发 |
+| `docgov/hook.py` | Agent 编辑钩子：解析 PostToolUse JSON、按项目根防抖、执行体检 |
 | `docgov/config.py` | `contract.yaml` 零依赖解析（标量、列表、`checks` 注册表） |
 | `docgov/gitutil.py` | git 子进程统一入口（失败返回 `None`，供各检查复用） |
 | `docgov/manifest.py` | 托管文件清单、哈希/权限、`sync` 与 `doctor` |
 | `docgov/runner.py` | 检查编排器：固定 cwd、超时、输出上限、退出码汇总 |
 | `docgov/checks/` | 四个内置通用检查器：`contract`、`workspace`、`freshness`、`links` |
-| `templates/project/` | 安装到项目的托管文件：`doc_health.py`、`check_contract.py`、`pre-commit` |
+| `templates/project/` | 安装到项目的托管文件：`doc_health.py`、`docgov_hook.py`、`check_contract.py`、`pre-commit` |
+| `templates/agent/` | Agent 钩子适配脚本：`docgov-on-edit.js`（Claude Code / Codex 共用） |
 | `templates/skeleton/` | 新项目契约骨架：README / AGENTS / CLAUDE / contract.yaml / scripts README |
 | `tests/` | 标准库 `unittest` 测试套件与夹具 |
 | `.github/workflows/` | GitHub Actions CI：ubuntu/windows × Python 3.10/3.12，跑测试与自检 |
@@ -93,12 +97,36 @@ checks:
 
 ### 托管文件与清单
 
-`init` 把通用基座安装到项目的 `scripts/docgov/`、`scripts/doc_health.py`、`scripts/check_contract.py`、`scripts/git-hooks/pre-commit`，并写入 `scripts/.docgov.json`：schema 版本、工具版本、上游提交与未提交标记（`upstream_dirty`）、每个托管文件的 sha256 与权限位。`init` 生成的 `AGENTS.md` 把项目根写成相对路径 `.`，不写入机器相关绝对路径。
+`init` 把通用基座安装到项目的 `scripts/docgov/`、`scripts/doc_health.py`、`scripts/docgov_hook.py`、`scripts/check_contract.py`、`scripts/git-hooks/pre-commit`，并写入 `scripts/.docgov.json`：schema 版本、工具版本、上游提交与未提交标记（`upstream_dirty`）、每个托管文件的 sha256 与权限位。`init` 生成的 `AGENTS.md` 把项目根写成相对路径 `.`，不写入机器相关绝对路径。
 
 - `sync --check` 列出缺失、可更新与本地改动冲突，并显示 unified diff；`--check` 与 `--force` 互斥。
 - `sync` 只写未被本地改动的托管文件；存在本地改动冲突时**一个文件都不写**，除非显式 `--force`。从不删除或覆盖未托管文件。
 - `doctor` 检查 Python 版本、契约解析、检查注册表、托管文件哈希是否与清单一致，以及已安装版本是否落后于当前工具仓；`contract.yaml` 的未知配置项与检查项 `description` 也在该命令输出中展示。
 - `pre-commit` 在找不到 Python、找不到项目根或体检非零时一律阻断提交，不再静默跳过（`DOCGOV_SKIP=1` 是唯一显式逃生口，旧名 `FRESHNESS_SKIP=1` 仍兼容）。
+
+### Agent 编辑钩子
+
+`scripts/docgov_hook.py` 是 Agent 中立的入口：读取 PostToolUse JSON，定位项目根，按时间窗防抖后执行完整体检。Claude Code、Codex 使用同一套钩子事件协议；没有接入 docgov 的项目静默跳过。
+
+- 防抖默认 10 秒，可用 `--debounce`、`DOCGOV_HOOK_DEBOUNCE` 或 `--full` 调整；状态文件放系统临时目录，不写项目。
+- 检查保持全量：链接和契约正确性是项目级的，只查改动文件会漏掉被删除或改名的链接目标。
+- 通过时静默，失败时把报告写到 stderr 并退出 2，由 Agent 继续修复。
+- 全局钩子脚本 `templates/agent/docgov-on-edit.js` 负责向上查找 `scripts/docgov_hook.py` 并转交原始 JSON。Claude Code 与 Codex 的 `hooks.json` 里加入同一段：
+
+```json
+{
+  "matcher": "Write|Edit|MultiEdit|NotebookEdit|apply_patch",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "node \"<绝对路径>/docgov-on-edit.js\"",
+      "timeout": 30
+    }
+  ]
+}
+```
+
+没有钩子机制的 Agent（如 DSH）在项目 `AGENTS.md` 里约定收尾前执行 `python scripts/docgov_hook.py --full` 或 `python scripts/doc_health.py --hook`；`pre-commit` 与 CI 仍作为最后闸门。
 
 ## 事实入口
 

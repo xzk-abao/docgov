@@ -21,6 +21,7 @@ PACKAGE_FILES = (
     "__init__.py",
     "config.py",
     "gitutil.py",
+    "hook.py",
     "paths.py",
     "results.py",
     "runner.py",
@@ -32,6 +33,7 @@ PACKAGE_FILES = (
 )
 EXECUTABLE_FILES = {
     "scripts/doc_health.py",
+    "scripts/docgov_hook.py",
     "scripts/check_contract.py",
     "scripts/git-hooks/pre-commit",
 }
@@ -54,6 +56,7 @@ def managed_sources(repo: Path | None = None) -> dict[str, Path]:
     for name in PACKAGE_FILES:
         mapping[f"scripts/docgov/{name}"] = pkg / name
     mapping["scripts/doc_health.py"] = base / "templates" / "project" / "doc_health.py"
+    mapping["scripts/docgov_hook.py"] = base / "templates" / "project" / "docgov_hook.py"
     mapping["scripts/check_contract.py"] = base / "templates" / "project" / "check_contract.py"
     mapping["scripts/git-hooks/pre-commit"] = (
         base / "templates" / "project" / "git-hooks" / "pre-commit"

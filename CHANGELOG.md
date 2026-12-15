@@ -1,5 +1,13 @@
 # 变更记录
 
+## 0.3.0 — 2026-12-15
+
+- 新增 Agent 编辑钩子：`scripts/docgov_hook.py` / `docgov.py hook` 读取 PostToolUse JSON，定位项目根，按时间窗防抖后执行完整体检；通过静默，失败退出 2 并输出报告。
+- 防抖默认 10 秒，`--debounce` / `--full` / `DOCGOV_HOOK_DEBOUNCE` 可调；状态文件放系统临时目录，不写项目。
+- 新增 `templates/agent/docgov-on-edit.js`：Claude Code 与 Codex 共用同一套钩子协议，向上查找项目内 `scripts/docgov_hook.py` 并转交原始 JSON；没有 docgov 的项目静默跳过。
+- 托管文件新增 `scripts/docgov_hook.py`（`0755`），`managed_sources` 与清单同步；`scripts/README.md` 模板补登记。
+- 检查保持全量而非按文件增量：链接和契约正确性是项目级的，只查改动文件会漏掉被删除或改名的链接目标。
+
 ## 0.2.0 — 2026-12-15
 
 - 治理不再以 Git 为前提：非 Git 项目根与非 Git 子项目/子仓同样适用；`init` 仅在存在未挂 pre-commit 的 git 子仓时告警，纯非 Git 项目不再提示未安装钩子。
