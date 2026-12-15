@@ -121,10 +121,11 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("超时", outcome.output)
 
     def test_missing_registered_script_and_path_escape_are_config_errors(self):
+        absolute_path = "C:/Windows/System32/cmd.exe" if os.name == "nt" else "/outside.py"
         for block, expected in (
             (_check_block("missing", "python", "scripts/local/none.py"), "脚本不存在"),
             (_check_block("escape", "python", "../outside.py"), "项目内相对路径"),
-            (_check_block("abs", "python", "C:/Windows/System32/cmd.exe"), "项目内相对路径"),
+            (_check_block("abs", "python", absolute_path), "项目内相对路径"),
             (_check_block("unknown", "builtin", "unknown"), "未知内置检查"),
         ):
             with self.subTest(expected=expected):
