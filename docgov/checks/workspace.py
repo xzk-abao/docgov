@@ -1,6 +1,7 @@
-"""工作区检查：根目录登记、垃圾文件、符号链接越界、大文件、子仓状态。
+"""工作区检查：根目录登记、垃圾文件、符号链接越界、大文件、git 子仓状态。
 
-项目根不要求是 git 仓库；多子仓布局同样适用。只扫一层，不深入数据目录。
+项目根与子项目/子仓都不要求是 git 仓库；非 Git 子项目通过 scan_dirs 纳入一层扫描，
+git 子仓自动纳入并额外检查未提交改动。只扫一层，不深入数据目录。
 配置项（contract.yaml）：root_allow, root_entries, scan_dirs, data_dirs, ignore,
 workspace_large_warn_mb, workspace_large_error_mb。
 """
@@ -121,7 +122,7 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
             "（在 README 目录地图或 contract.yaml 的 root_allow/root_entries 登记，或移走）"
         )
 
-    # 2) 扫描范围：scan_dirs + git 子仓根层，排除 data_dirs，不跟随目录符号链接
+    # 2) 扫描范围：scan_dirs（含非 Git 子项目）+ git 子仓根层，排除 data_dirs，不跟随目录符号链接
     scan_roots: list[Path] = []
     for name in scan_dirs:
         candidate = root / name
@@ -192,7 +193,7 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
             continue
         count = _git_status_count(sub)
         if count:
-            warnings.append(f"子仓 {sub.name} 有 {count} 项未提交/未跟踪改动")
+            warnings.append(f"git 子仓 {sub.name} 有 {count} 项未提交/未跟踪改动")
 
     diagnostics = [Diagnostic("error", item, code="WORKSPACE") for item in errors]
     diagnostics += [Diagnostic("warning", item, code="WORKSPACE") for item in warnings]

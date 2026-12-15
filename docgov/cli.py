@@ -118,6 +118,15 @@ def _git_subrepos(target: Path) -> list[str]:
     )
 
 
+def _unhooked_git_subrepos(target: Path) -> list[str]:
+    return [
+        name
+        for name in _git_subrepos(target)
+        if _git(target / name, "config", "--get", "core.hooksPath")
+        != "../scripts/git-hooks"
+    ]
+
+
 def _write_new(
     target: Path,
     rel: str,
@@ -162,20 +171,20 @@ def _install_subrepo_hooks(target: Path, result: InitResult, *, dry_run: bool) -
             continue
         if current:
             result.warnings.append(
-                f"子仓 {name} 已有 core.hooksPath={current}，未覆盖；请合并根 pre-commit"
+                f"git 子仓 {name} 已有 core.hooksPath={current}，未覆盖；请合并根 pre-commit"
             )
             continue
         existing = _existing_git_hooks(repo)
         if existing:
             result.warnings.append(
-                f"子仓 {name} 已有 .git/hooks 钩子：{', '.join(existing)}；未设置 core.hooksPath"
+                f"git 子仓 {name} 已有 .git/hooks 钩子：{', '.join(existing)}；未设置 core.hooksPath"
             )
             continue
         if dry_run:
-            result.warnings.append(f"dry-run：未为子仓 {name} 设置 core.hooksPath")
+            result.warnings.append(f"dry-run：未为 git 子仓 {name} 设置 core.hooksPath")
             continue
         if _git(repo, "config", "core.hooksPath", "../scripts/git-hooks") is None:
-            result.warnings.append(f"子仓 {name} 设置 core.hooksPath 失败")
+            result.warnings.append(f"git 子仓 {name} 设置 core.hooksPath 失败")
         else:
             result.subrepo_hooks_configured.append(name)
 
@@ -304,14 +313,14 @@ def init_repo(
     if subrepo_hooks:
         _install_subrepo_hooks(target, result, dry_run=dry_run)
 
-    if (
-        install_hooks
-        and not (target / ".git").exists()
-        and not result.subrepo_hooks_configured
-    ):
-        result.warnings.append(
-            "项目根不是 git 仓库：未安装 pre-commit；多子仓项目可用 --subrepo-hooks 挂载"
-        )
+    if install_hooks and not (target / ".git").exists():
+        git_subrepos = _git_subrepos(target)
+        missing = _unhooked_git_subrepos(target)
+        if missing:
+            result.warnings.append(
+                f"项目根不是 git 仓库；{len(git_subrepos)} 个 git 子仓中 {len(missing)} 个未挂 pre-commit："
+                f"{', '.join(missing)}（非 Git 子目录不需要提交钩子；可用 --subrepo-hooks 挂载）"
+            )
     return result
 
 
@@ -380,12 +389,7 @@ def audit_repo(target: Path) -> AuditResult:
     else:
         subrepos = _git_subrepos(target)
         if subrepos:
-            missing = [
-                name
-                for name in subrepos
-                if _git(target / name, "config", "--get", "core.hooksPath")
-                != "../scripts/git-hooks"
-            ]
+            missing = _unhooked_git_subrepos(target)
             if missing:
                 result.warnings.append(
                     f"项目根不是 git；{len(subrepos)} 个 git 子仓中 {len(missing)} 个未挂 pre-commit："
@@ -448,7 +452,7 @@ def audit_repo(target: Path) -> AuditResult:
     if any("提交钩子未安装" in item for item in result.warnings):
         add_plan(f'安装提交钩子：`git -C "{target.as_posix()}" config core.hooksPath scripts/git-hooks`')
     if any("未挂 pre-commit" in item for item in result.warnings):
-        add_plan(f'挂子仓钩子：`python docgov.py init "{target.as_posix()}" --subrepo-hooks`')
+        add_plan(f'挂 git 子仓钩子：`python docgov.py init "{target.as_posix()}" --subrepo-hooks`')
     if any("已有 core.hooksPath" in item for item in result.warnings):
         add_plan("已有自定义 core.hooksPath；请把 scripts/git-hooks/pre-commit 合并进现有钩子")
     if not result.plan:
@@ -487,7 +491,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         print("  [hook]   core.hooksPath=scripts/git-hooks")
     if result.subrepo_hooks_configured:
         print(
-            "  [hook]   子仓 core.hooksPath=../scripts/git-hooks："
+            "  [hook]   git 子仓 core.hooksPath=../scripts/git-hooks："
             + ", ".join(result.subrepo_hooks_configured)
         )
     for item in result.errors:

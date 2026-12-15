@@ -189,6 +189,33 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertIn("0 个检查运行失败", proc.stdout)
 
+    def test_init_non_git_root_without_git_subrepos_has_no_hook_warning(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "proj"
+        (root / "plain_subdir").mkdir(parents=True)
+        result = init_repo(root, install_hooks=True)
+        self.assertEqual(result.exit_code, 0, result.errors)
+        self.assertFalse(any("pre-commit" in item for item in result.warnings))
+
+    @unittest.skipUnless(shutil.which("git"), "git not installed")
+    def test_init_non_git_root_with_git_subrepo_warns_then_hooks(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "proj"
+        subrepo = root / "sub"
+        subrepo.mkdir(parents=True)
+        subprocess.run(["git", "init", str(subrepo)], check=True, capture_output=True)
+
+        result = init_repo(root, install_hooks=True)
+        self.assertEqual(result.exit_code, 0, result.errors)
+        self.assertTrue(any("git 子仓" in item and "pre-commit" in item for item in result.warnings))
+
+        result = init_repo(root, install_hooks=True, subrepo_hooks=True)
+        self.assertEqual(result.exit_code, 0, result.errors)
+        self.assertIn("sub", result.subrepo_hooks_configured)
+        self.assertFalse(any("未挂 pre-commit" in item for item in result.warnings))
+
     def test_audit_reports_coverage_and_unregistered_local_script(self):
         tmp, root = make_project()
         self.addCleanup(tmp.cleanup)

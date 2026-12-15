@@ -1,5 +1,11 @@
 # 变更记录
 
+## 未发布
+
+- 治理不再以 Git 为前提：非 Git 项目根与非 Git 子项目/子仓同样适用；`init` 仅在存在未挂 pre-commit 的 git 子仓时告警，纯非 Git 项目不再提示未安装钩子。
+- `contract` 的 README frontmatter 与 `AGENTS.md` 要求不再因项目根不是 git 仓库而降级为警告。
+- 文档明确 `scan_dirs` 可纳入非 Git 子项目/子仓；git 子仓自动纳入一层扫描并检查未提交改动。
+
 ## 0.1.0 — 2026-12-15
 
 首个公开版本：

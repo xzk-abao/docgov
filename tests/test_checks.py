@@ -66,6 +66,21 @@ class ContractCheckTest(unittest.TestCase):
         self.assertEqual(outcome.exit_code, 0)
         self.assertTrue(any("没有 @AGENTS.md 导入" in d.message for d in outcome.warnings()))
 
+    def test_non_git_root_contract_requirements_match_git_root(self):
+        # make_project 的项目根不是 git 仓库；契约要求不应因是否 Git 而降级
+        (self.root / "AGENTS.md").unlink()
+        outcome = _run("contract", self.root)
+        self.assertEqual(outcome.exit_code, 1)
+        self.assertTrue(any("缺少 AGENTS.md" in d.message for d in outcome.errors()))
+
+    def test_non_git_root_missing_frontmatter_is_error(self):
+        readme = self.root / "README.md"
+        text = readme.read_text(encoding="utf-8")
+        readme.write_text(text.split("---", 2)[2].lstrip("\n"), encoding="utf-8")
+        outcome = _run("contract", self.root)
+        self.assertEqual(outcome.exit_code, 1)
+        self.assertTrue(any("README frontmatter 缺字段" in d.message for d in outcome.errors()))
+
 
 class WorkspaceCheckTest(unittest.TestCase):
     BASE = (
@@ -105,6 +120,16 @@ class WorkspaceCheckTest(unittest.TestCase):
         messages = [d.message for d in outcome.diagnostics]
         self.assertTrue(any("疑似临时/日志文件：scripts/tmp.log" in m for m in messages))
         self.assertFalse(any("data/big.log" in m for m in messages))
+
+    def test_non_git_subproject_is_scanned_via_scan_dirs(self):
+        (self.root / "subproj").mkdir()
+        write(self.root, "subproj/tmp.log", "log")
+        text = self.BASE.replace("  - scripts\n", "  - scripts\n  - subproj\n")
+        _set_contract(self.root, text)
+        outcome = _run("workspace", self.root)
+        messages = [d.message for d in outcome.diagnostics]
+        self.assertTrue(any("疑似临时/日志文件：subproj/tmp.log" in m for m in messages))
+        self.assertFalse(any("未提交" in m for m in messages))
 
     def test_large_file_warn_and_error_thresholds(self):
         text = self.BASE + "workspace_large_warn_mb: 1\nworkspace_large_error_mb: 2\n"

@@ -12,6 +12,7 @@ review_due: 2027-03-15
 - 通用基座（本仓库，唯一事实源）：四个内置检查槽位、检查编排器、托管文件清单与同步/诊断命令。
 - 项目专属逻辑：各项目 `scripts/local/` 下的检查器或文档工具，在项目自己的 `contract.yaml` 显式登记后才执行。
 - 不替项目决定业务语义：知识库、文档中心等专属规则留在项目侧；基础检查只通过 `contract.yaml` 配置范围。
+- 治理单位是项目根文件夹，**不要求项目根是 Git 仓库，子项目/子仓也不要求是 Git 仓库**。Git 只是可选增强：Git 仓库才安装/提示 `pre-commit`，git 子仓才检查未提交状态；非 Git 子项目用 `scan_dirs` 纳入一层扫描。
 
 ## 快速开始
 
@@ -30,7 +31,7 @@ python docgov.py doctor <项目路径>            # 诊断安装、清单与检�
 python docgov.py audit <项目路径>             # 审计治理缺口与未登记的本地脚本
 ```
 
-常用选项：`init --dry-run` 预览；`init --force` 覆盖内容不同的托管文件（不碰其他文件）；`init --no-hooks` 不设钩子；`init --subrepo-hooks` 给项目根下的 git 子仓挂共享 pre-commit；`init --no-docs` 不生成文档中心索引。
+常用选项：`init --dry-run` 预览；`init --force` 覆盖内容不同的托管文件（不碰其他文件）；`init --no-hooks` 不设钩子；`init --subrepo-hooks` 给项目根下的 git 子仓挂共享 pre-commit（非 Git 子目录不需要提交钩子）；`init --no-docs` 不生成文档中心索引。
 
 ## 目录地图
 
@@ -83,7 +84,7 @@ checks:
 | 槽位 | 查什么 | 主要配置 |
 |---|---|---|
 | `contract` | README/AGENTS/CLAUDE 入口、必需小节、README frontmatter 保鲜、根目录临时文件、`scripts/README.md` 登记、子契约父链接 | `root_allow`、`scripts_index_exempt` |
-| `workspace` | 根目录登记、垃圾文件、根/扫描目录符号链接越界、大文件阈值、git 子仓未提交改动；不要求项目根是 git 仓库 | `root_allow`、`root_entries`、`scan_dirs`、`data_dirs`、`ignore`、`workspace_large_warn_mb`、`workspace_large_error_mb` |
+| `workspace` | 根目录登记、垃圾文件、根/扫描目录符号链接越界、大文件阈值；`scan_dirs` 可纳入非 Git 子项目/子仓（只扫一层），git 子仓自动纳入并检查未提交改动；不要求项目根是 git 仓库 | `root_allow`、`root_entries`、`scan_dirs`、`data_dirs`、`ignore`、`workspace_large_warn_mb`、`workspace_large_error_mb` |
 | `freshness` | 会过期的值是否带 `↳ 源` 标记、`核对 YYYY-MM-DD` 是否超期；围栏代码块与行内反引号示例不算现状值，带日期的文件或目录视为当日快照不扫；不扫描任何记忆目录 | `freshness_include`（必填）、`freshness_exclude`、`freshness_exclude_prefixes`、`freshness_exclude_files`、`freshness_days` |
 | `links` | Markdown 相对链接可达、不越出项目根；可选 Obsidian 风格 wikilink/嵌入/附件/锚点 | `link_include`（必填）、`link_exclude`、`link_wikilinks`、`link_anchors`、`link_attachments_dir` |
 

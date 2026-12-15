@@ -4,6 +4,7 @@ root_allow: []
 # 根目录登记：README 目录地图没提到的条目，可在这里补充允许（支持通配符）
 root_entries: []
 # 额外扫描垃圾文件（日志/临时文件）的目录，只扫一层；data_dirs 里的不扫
+# 非 Git 子项目/子仓也写在这里；git 子仓会自动纳入一层扫描与未提交状态检查
 scan_dirs:
   - docs
   - scripts

@@ -135,13 +135,12 @@ def check_headings(name: str, text: str, spec: dict, errors: list, warnings: lis
 
 
 def check_readme_freshness(
-    text: str, is_git: bool, errors: list, warnings: list, today: dt.date
+    text: str, errors: list, warnings: list, today: dt.date
 ) -> None:
     meta = parse_frontmatter(text)
     missing = [key for key in FRONTMATTER_KEYS if not meta.get(key)]
     if missing:
-        message = f"README frontmatter 缺字段：{', '.join(missing)}"
-        (errors if is_git else warnings).append(message)
+        errors.append(f"README frontmatter 缺字段：{', '.join(missing)}")
         return
 
     status = meta["status"].lower()
@@ -378,10 +377,10 @@ def run(
         else:
             text = read(readme)
             check_headings("README.md", text, README_SPEC, errors, warnings)
-            check_readme_freshness(text, is_git, errors, warnings, today)
+            check_readme_freshness(text, errors, warnings, today)
 
         if not agents.is_file():
-            (errors if is_git else warnings).append("缺少 AGENTS.md")
+            errors.append("缺少 AGENTS.md")
         else:
             agents_text = read(agents)
             has_parent = bool(re.search(r"父契约|parent", agents_text, re.I)) and "AGENTS.md" in agents_text
