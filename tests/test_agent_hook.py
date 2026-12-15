@@ -228,5 +228,192 @@ class AgentHookInstallTest(unittest.TestCase):
         self.assertTrue((target_dir / "docgov-on-edit.js").is_file())
 
 
+class AgentHookRegisterTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home, self.claude, self.codex, self.hook_dir, self.script = make_env(self.root)
+        # 两个配置改为不含 docgov 条目，保留其他无关配置
+        self.claude.write_text(
+            json.dumps(
+                {
+                    "model": "example-model",
+                    "hooks": {
+                        "PreToolUse": [{"hooks": [{"type": "command", "command": "node pre.js"}]}],
+                        "PostToolUse": [{"hooks": [{"type": "command", "command": "node other.js"}]}],
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        self.codex.write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+
+    def _install(self, *extra: str) -> tuple[int, str]:
+        return run_cli(
+            "agent-hook", "install",
+            "--dir", str(self.hook_dir),
+            "--claude-settings", str(self.claude),
+            "--codex-hooks", str(self.codex),
+            *extra,
+        )
+
+    def _post_tool_use_commands(self, path: Path) -> list[str]:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        commands = []
+        for group in data["hooks"]["PostToolUse"]:
+            for entry in group["hooks"]:
+                commands.append(entry["command"])
+        return commands
+
+    def test_register_adds_entry_to_both_configs_and_backs_up(self):
+        claude_before = self.claude.read_bytes()
+        codex_before = self.codex.read_bytes()
+        code, out = self._install("--register")
+        self.assertEqual(code, 0)
+        claude_commands = self._post_tool_use_commands(self.claude)
+        codex_commands = self._post_tool_use_commands(self.codex)
+        self.assertTrue(any("docgov-on-edit.js" in item for item in claude_commands))
+        self.assertTrue(any("docgov-on-edit.js" in item for item in codex_commands))
+        # 原有配置与钩子保留
+        claude_data = json.loads(self.claude.read_text(encoding="utf-8"))
+        self.assertEqual(claude_data["model"], "example-model")
+        self.assertTrue(any("other.js" in item for item in claude_commands))
+        pre_commands = [
+            entry["command"]
+            for group in claude_data["hooks"]["PreToolUse"]
+            for entry in group["hooks"]
+        ]
+        self.assertTrue(any("pre.js" in item for item in pre_commands))
+        # 备份与回读
+        claude_backups = sorted(self.claude.parent.glob("settings.json.bak-*"))
+        codex_backups = sorted(self.codex.parent.glob("hooks.json.bak-*"))
+        self.assertEqual(len(claude_backups), 1)
+        self.assertEqual(len(codex_backups), 1)
+        self.assertEqual(claude_backups[0].read_bytes(), claude_before)
+        self.assertEqual(codex_backups[0].read_bytes(), codex_before)
+        self.assertIn("已在 PostToolUse 注册", out)
+        check_code, _ = run_cli(
+            "agent-hook", "check",
+            "--claude-settings", str(self.claude),
+            "--codex-hooks", str(self.codex),
+        )
+        self.assertEqual(check_code, 0)
+
+    def test_register_creates_missing_hooks_sections(self):
+        self.claude.write_text("{}", encoding="utf-8")
+        self.codex.write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+        code, _ = self._install("--register")
+        self.assertEqual(code, 0)
+        self.assertTrue(any("docgov-on-edit.js" in item for item in self._post_tool_use_commands(self.claude)))
+        self.assertTrue(any("docgov-on-edit.js" in item for item in self._post_tool_use_commands(self.codex)))
+
+    def test_register_is_idempotent(self):
+        self.assertEqual(self._install("--register")[0], 0)
+        backups_before = list(self.claude.parent.glob("*.bak-*"))
+        code, out = self._install("--register")
+        self.assertEqual(code, 0)
+        self.assertEqual(list(self.claude.parent.glob("*.bak-*")), backups_before)
+        self.assertEqual(
+            sum("docgov-on-edit.js" in item for item in self._post_tool_use_commands(self.claude)),
+            1,
+        )
+        self.assertEqual(
+            sum("docgov-on-edit.js" in item for item in self._post_tool_use_commands(self.codex)),
+            1,
+        )
+        self.assertIn("未改动", out)
+
+    def test_register_skips_missing_config(self):
+        self.codex.unlink()
+        code, out = self._install("--register")
+        self.assertEqual(code, 0)
+        self.assertTrue(any("docgov-on-edit.js" in item for item in self._post_tool_use_commands(self.claude)))
+        self.assertIn("[SKIP]", out)
+
+    def test_register_leaves_invalid_json_untouched(self):
+        self.claude.write_text("{bad json", encoding="utf-8")
+        claude_before = self.claude.read_bytes()
+        codex_before = self.codex.read_bytes()
+        code, out = self._install("--register")
+        self.assertEqual(code, 2)
+        self.assertIn("无法解析", out)
+        self.assertEqual(self.claude.read_bytes(), claude_before)
+        self.assertEqual(self.codex.read_bytes(), codex_before)
+        self.assertEqual(list(self.claude.parent.glob("*.bak-*")), [])
+
+    def test_register_rejects_unsupported_structure(self):
+        self.claude.write_text(
+            json.dumps({"hooks": {"PostToolUse": "not-a-list"}}), encoding="utf-8"
+        )
+        claude_before = self.claude.read_bytes()
+        code, out = self._install("--register")
+        self.assertEqual(code, 2)
+        self.assertIn("结构不支持", out)
+        self.assertEqual(self.claude.read_bytes(), claude_before)
+
+
+class AgentHookDshTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home, self.claude, self.codex, self.hook_dir, self.script = make_env(self.root)
+        self.dsh_hooks = self.root / "dsh-hooks.json"
+        self.dsh_hooks.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PostToolUse": [
+                            {"hooks": [{"type": "command", "command": "dsh-hook.cmd"}]}
+                        ]
+                    }
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def _args(self):
+        return (
+            "--claude-settings", str(self.claude),
+            "--codex-hooks", str(self.codex),
+            "--dsh-hooks", str(self.dsh_hooks),
+        )
+
+    def test_check_reports_dsh_missing_registration(self):
+        code, out = run_cli("agent-hook", "check", *self._args())
+        self.assertEqual(code, 1)
+        self.assertIn("DSH", out)
+        self.assertIn("未注册", out)
+
+    def test_register_adds_dsh_entry_and_backs_up(self):
+        before = self.dsh_hooks.read_bytes()
+        code, _ = run_cli(
+            "agent-hook", "install",
+            "--dir", str(self.hook_dir),
+            "--register",
+            *self._args(),
+        )
+        self.assertEqual(code, 0)
+        data = json.loads(self.dsh_hooks.read_text(encoding="utf-8"))
+        commands = [
+            entry["command"]
+            for group in data["hooks"]["PostToolUse"]
+            for entry in group["hooks"]
+        ]
+        self.assertTrue(any("docgov-on-edit.js" in item for item in commands))
+        self.assertTrue(any("dsh-hook.cmd" in item for item in commands))
+        backups = sorted(self.dsh_hooks.parent.glob("dsh-hooks.json.bak-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), before)
+        check_code, check_out = run_cli("agent-hook", "check", *self._args())
+        self.assertEqual(check_code, 0)
+        self.assertIn("DSH", check_out)
+
+
 if __name__ == "__main__":
     unittest.main()

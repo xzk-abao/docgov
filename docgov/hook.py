@@ -72,10 +72,11 @@ def extract_changed_paths(payload: dict) -> list[str]:
             value = payload.get(key)
             if isinstance(value, dict):
                 _add_path(paths, value)
-                patch = value.get("patch")
-                if isinstance(patch, str):
-                    paths.extend(match.strip() for match in PATCH_FILE.findall(patch))
-                    paths.extend(match.strip() for match in PATCH_MOVE.findall(patch))
+                for key in ("patch", "input"):
+                    patch = value.get(key)
+                    if isinstance(patch, str):
+                        paths.extend(match.strip() for match in PATCH_FILE.findall(patch))
+                        paths.extend(match.strip() for match in PATCH_MOVE.findall(patch))
 
     seen: set[str] = set()
     result: list[str] = []

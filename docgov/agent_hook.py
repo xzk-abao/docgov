@@ -53,6 +53,19 @@ class InstallItem:
     message: str
 
 
+@dataclass
+class RegisterItem:
+    label: str
+    config: Path
+    status: str  # updated | unchanged | skipped
+    backup: Path | None
+    message: str
+
+
+ENTRY_MATCHER = "Write|Edit|MultiEdit|NotebookEdit|apply_patch"
+ENTRY_TIMEOUT = 30
+
+
 def template_path(template: Path | None = None) -> Path:
     return Path(template) if template else repo_root() / TEMPLATE_REL
 
@@ -61,9 +74,10 @@ def default_configs(
     claude_settings: Path | str | None = None,
     codex_hooks: Path | str | None = None,
     home: Path | str | None = None,
+    dsh_hooks: Path | str | None = None,
 ) -> list[ConfigSpec]:
     base = Path(home) if home else Path.home()
-    return [
+    specs = [
         ConfigSpec(
             "Claude Code",
             Path(claude_settings) if claude_settings else base / ".claude" / "settings.json",
@@ -73,6 +87,9 @@ def default_configs(
             Path(codex_hooks) if codex_hooks else base / ".codex" / "hooks.json",
         ),
     ]
+    if dsh_hooks:
+        specs.append(ConfigSpec("DSH", Path(dsh_hooks)))
+    return specs
 
 
 def registered_scripts(data: object, config_path: Path) -> list[Path]:
@@ -114,6 +131,7 @@ def check_hook(
     *,
     claude_settings: Path | str | None = None,
     codex_hooks: Path | str | None = None,
+    dsh_hooks: Path | str | None = None,
     template: Path | str | None = None,
     home: Path | str | None = None,
 ) -> tuple[list[CheckItem], list[str]]:
@@ -122,7 +140,7 @@ def check_hook(
         return [], [f"模板不存在：{template_path_}"]
     expected = sha256_file(template_path_)
     items: list[CheckItem] = []
-    for spec in default_configs(claude_settings, codex_hooks, home):
+    for spec in default_configs(claude_settings, codex_hooks, home, dsh_hooks):
         if not spec.path.is_file():
             items.append(CheckItem(spec.label, spec.path, None, "skipped", "配置文件不存在，跳过"))
             continue
@@ -213,13 +231,14 @@ def install_hook(
     target_dir: Path | str | None = None,
     claude_settings: Path | str | None = None,
     codex_hooks: Path | str | None = None,
+    dsh_hooks: Path | str | None = None,
     template: Path | str | None = None,
     home: Path | str | None = None,
 ) -> tuple[list[InstallItem], list[str]]:
     template_path_ = template_path(template)
     if not template_path_.is_file():
         return [], [f"模板不存在：{template_path_}"]
-    configs = default_configs(claude_settings, codex_hooks, home)
+    configs = default_configs(claude_settings, codex_hooks, home, dsh_hooks)
     warnings: list[str] = []
     if target_dir:
         dirs = [Path(target_dir)]
@@ -254,4 +273,112 @@ def install_hook(
         if backup:
             message += f"，旧内容备份为 {backup.name}"
         items.append(InstallItem(script, "written", backup, message))
+    return items, errors
+
+
+def _validate_config_shape(data: object) -> str | None:
+    if not isinstance(data, dict):
+        return "配置根节点不是 JSON 对象，结构不支持"
+    hooks = data.get("hooks")
+    if hooks is None:
+        return None
+    if not isinstance(hooks, dict):
+        return "hooks 不是对象，结构不支持"
+    post = hooks.get("PostToolUse")
+    if post is not None and not isinstance(post, list):
+        return "hooks.PostToolUse 不是列表，结构不支持"
+    return None
+
+
+def register_hook(
+    script: Path | str,
+    *,
+    claude_settings: Path | str | None = None,
+    codex_hooks: Path | str | None = None,
+    dsh_hooks: Path | str | None = None,
+    home: Path | str | None = None,
+) -> tuple[list[RegisterItem], list[str]]:
+    """在已有 Agent 配置的 PostToolUse 里追加一条 docgov-on-edit.js 登记。
+
+    先校验全部配置再写入：任一配置解析或结构异常时一个文件都不改。
+    """
+    script = Path(script)
+    command = f'node "{script}"'
+    specs = default_configs(claude_settings, codex_hooks, home, dsh_hooks)
+    items: list[RegisterItem] = []
+    plans: list[tuple[ConfigSpec, dict, bytes]] = []
+    errors: list[str] = []
+    for spec in specs:
+        if not spec.path.is_file():
+            items.append(
+                RegisterItem(spec.label, spec.path, "skipped", None, "配置文件不存在，跳过注册")
+            )
+            continue
+        try:
+            raw = spec.path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            errors.append(f"{spec.label} 配置无法解析：{spec.path}：{error}")
+            continue
+        shape_error = _validate_config_shape(data)
+        if shape_error:
+            errors.append(f"{spec.label} 配置{shape_error}：{spec.path}")
+            continue
+        existing = registered_scripts(data, spec.path)
+        if existing:
+            items.append(
+                RegisterItem(
+                    spec.label,
+                    spec.path,
+                    "unchanged",
+                    None,
+                    f"已注册（{existing[0]}），未改动",
+                )
+            )
+            continue
+        plans.append((spec, data, raw))
+    if errors:
+        return items, errors
+    for spec, data, raw in plans:
+        hooks = data.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            errors.append(f"{spec.label} 配置 hooks 不是对象，结构不支持：{spec.path}")
+            continue
+        post = hooks.setdefault("PostToolUse", [])
+        if not isinstance(post, list):
+            errors.append(f"{spec.label} 配置 hooks.PostToolUse 不是列表，结构不支持：{spec.path}")
+            continue
+        post.append(
+            {
+                "matcher": ENTRY_MATCHER,
+                "hooks": [
+                    {"type": "command", "command": command, "timeout": ENTRY_TIMEOUT}
+                ],
+            }
+        )
+        backup = _backup_path(spec.path)
+        try:
+            shutil.copy2(spec.path, backup)
+            text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+            spec.path.write_text(text, encoding="utf-8", newline="\n")
+            readback = json.loads(spec.path.read_text(encoding="utf-8"))
+            if not registered_scripts(readback, spec.path):
+                raise ValueError("回读校验失败：未找到新增登记")
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            errors.append(f"{spec.label} 配置写入失败：{spec.path}：{error}")
+            try:
+                if backup.is_file():
+                    shutil.copy2(backup, spec.path)
+            except OSError:
+                pass
+            continue
+        items.append(
+            RegisterItem(
+                spec.label,
+                spec.path,
+                "updated",
+                backup,
+                f"已在 PostToolUse 注册 {script}（旧配置备份为 {backup.name}）",
+            )
+        )
     return items, errors

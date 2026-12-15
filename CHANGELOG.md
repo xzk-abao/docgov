@@ -1,5 +1,10 @@
 # 变更记录
 
+## 0.5.0 — 2026-12-15
+
+- `docgov.py agent-hook install` 新增 `--register`：复制脚本后，按 JSON 语义在 Claude Code / Codex 已有配置的 `hooks.PostToolUse` 追加 `docgov-on-edit.js` 条目（`matcher` 覆盖编辑工具、超时 30 秒）。写入前先备份为 `*.bak-时间戳`，回读校验新增登记；已注册则不重复追加；配置缺失跳过；解析失败或结构不支持时一个文件都不改。
+- `agent-hook` 新增 `--dsh-hooks`（或环境变量 `DOCGOV_DSH_HOOKS`）：把 DSH 通过 `dsh-hooks-claude-code` 桥接插件使用的 Claude 风格钩子配置文件纳入检查与 `--register` 登记；`docgov.py hook` 支持 DSH `apply_patch` 的 `tool_input.input` 负载解析。
+
 ## 0.4.0 — 2026-12-15
 
 - 新增 `docgov.py agent-hook check`：读取 Claude Code 与 Codex 全局钩子配置的 PostToolUse 条目，核对其中引用的 `docgov-on-edit.js` 副本是否存在、是否与 `templates/agent/docgov-on-edit.js` 一致；漂移时输出期望/实际 sha256 并以退出码 1 结束，配置文件缺失按跳过处理，只读不改配置。

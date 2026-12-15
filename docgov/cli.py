@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -612,9 +613,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 def _cmd_agent_hook_check(args: argparse.Namespace) -> int:
     from .agent_hook import STATUS_LABELS, check_hook, template_path
 
+    dsh_hooks = args.dsh_hooks or os.environ.get("DOCGOV_DSH_HOOKS")
     items, errors = check_hook(
         claude_settings=args.claude_settings,
         codex_hooks=args.codex_hooks,
+        dsh_hooks=dsh_hooks,
     )
     print(f"Agent 钩子检查：{template_path()}")
     for item in items:
@@ -633,12 +636,14 @@ def _cmd_agent_hook_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_agent_hook_install(args: argparse.Namespace) -> int:
-    from .agent_hook import install_hook, template_path
+    from .agent_hook import SCRIPT_NAME, install_hook, register_hook, template_path
 
+    dsh_hooks = args.dsh_hooks or os.environ.get("DOCGOV_DSH_HOOKS")
     items, errors = install_hook(
         target_dir=args.dir,
         claude_settings=args.claude_settings,
         codex_hooks=args.codex_hooks,
+        dsh_hooks=dsh_hooks,
     )
     print(f"Agent 钩子安装：{template_path()}")
     for item in items:
@@ -649,7 +654,35 @@ def _cmd_agent_hook_install(args: argparse.Namespace) -> int:
     if errors:
         return 2
     written = sum(1 for item in items if item.status == "written")
-    print(f"结论：写入 {written} 个副本；Agent 的 JSON 配置未改动")
+    if not args.register:
+        print(f"结论：写入 {written} 个副本；Agent 的 JSON 配置未改动")
+        return 0
+    print(f"结论：写入 {written} 个副本")
+    target = Path(args.dir) / SCRIPT_NAME if args.dir else (items[0].script if items else None)
+    if target is None:
+        print("  [FAIL] 无法确定要登记的脚本路径")
+        return 2
+    reg_items, reg_errors = register_hook(
+        target,
+        claude_settings=args.claude_settings,
+        codex_hooks=args.codex_hooks,
+        dsh_hooks=dsh_hooks,
+    )
+    print("Agent 钩子注册：")
+    for item in reg_items:
+        if item.status == "updated":
+            label = "[updated]"
+        elif item.status == "unchanged":
+            label = "[unchanged]"
+        else:
+            label = "[SKIP]"
+        print(f"  {label} {item.label}（{item.config}）：{item.message}")
+    for item in reg_errors:
+        print(f"  [FAIL] {item}")
+    if reg_errors:
+        return 2
+    updated = sum(1 for item in reg_items if item.status == "updated")
+    print(f"结论：更新 {updated} 个配置文件，其余未改动")
     return 0
 
 
@@ -740,7 +773,16 @@ def build_parser() -> argparse.ArgumentParser:
     for item in (agent_check_p, agent_install_p):
         item.add_argument("--claude-settings", help="Claude Code 配置文件，默认 ~/.claude/settings.json")
         item.add_argument("--codex-hooks", help="Codex 配置文件，默认 ~/.codex/hooks.json")
+        item.add_argument(
+            "--dsh-hooks",
+            help="DSH 的 Claude 风格钩子配置文件（dsh-hooks.json）；未指定时读 DOCGOV_DSH_HOOKS",
+        )
     agent_install_p.add_argument("--dir", help="目标目录；默认按配置中已注册的脚本路径推断")
+    agent_install_p.add_argument(
+        "--register",
+        action="store_true",
+        help="同时把脚本登记到 Claude/Codex 配置的 PostToolUse（先备份，结构异常时不写入）",
+    )
 
     sub.add_parser("version", help="显示版本")
     return parser

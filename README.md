@@ -33,6 +33,7 @@ python docgov.py audit <项目路径>             # 审计治理缺口与未登�
 python docgov.py hook <项目路径>              # 防抖执行一次体检（agent 钩子同一入口）
 python docgov.py agent-hook check             # 核对全局 docgov-on-edit.js 副本与模板是否一致
 python docgov.py agent-hook install           # 把模板复制到全局钩子脚本位置（旧内容先备份）
+python docgov.py agent-hook install --register  # 同时登记到 Claude/Codex 配置的 PostToolUse（先备份）
 ```
 
 常用选项：`init --dry-run` 预览；`init --force` 覆盖内容不同的托管文件（不碰其他文件）；`init --no-hooks` 不设钩子；`init --subrepo-hooks` 给项目根下的 git 子仓挂共享 pre-commit（非 Git 子目录不需要提交钩子）；`init --no-docs` 不生成文档中心索引。
@@ -109,12 +110,12 @@ checks:
 
 ### Agent 编辑钩子
 
-`scripts/docgov_hook.py` 是 Agent 中立的入口：读取 PostToolUse JSON，定位项目根，按时间窗防抖后执行完整体检。Claude Code、Codex 使用同一套钩子事件协议；没有接入 docgov 的项目静默跳过。
+`scripts/docgov_hook.py` 是 Agent 中立的入口：读取 PostToolUse JSON，定位项目根，按时间窗防抖后执行完整体检。Claude Code、Codex 使用同一套钩子事件协议；DSH 装了 `@deepseek-ai/dsh-hooks-claude-code` 桥接插件时也复用 Claude 风格钩子配置；没有接入 docgov 的项目静默跳过。
 
 - 防抖默认 10 秒，可用 `--debounce`、`DOCGOV_HOOK_DEBOUNCE` 或 `--full` 调整；状态文件放系统临时目录，不写项目。
 - 检查保持全量：链接和契约正确性是项目级的，只查改动文件会漏掉被删除或改名的链接目标。
 - 通过时静默，失败时把报告写到 stderr 并退出 2，由 Agent 继续修复。
-- 全局钩子脚本 `templates/agent/docgov-on-edit.js` 负责向上查找 `scripts/docgov_hook.py` 并转交原始 JSON。它需要放在项目外的固定路径，属于受管副本而非项目托管文件：模板更新后用 `python docgov.py agent-hook install` 重写副本（旧内容先备份为 `*.bak-时间戳`），用 `python docgov.py agent-hook check` 核对副本哈希与 PostToolUse 注册情况；`install` 默认写到配置里已注册的脚本目录（可用 `--dir` 指定），只推断目录、不改 JSON 配置。`check` 在副本漂移、脚本缺失或未注册时退出 1，配置不存在则跳过。Claude Code 与 Codex 的 `hooks.json` 里加入同一段：
+- 全局钩子脚本 `templates/agent/docgov-on-edit.js` 负责向上查找 `scripts/docgov_hook.py` 并转交原始 JSON。它需要放在项目外的固定路径，属于受管副本而非项目托管文件：模板更新后用 `python docgov.py agent-hook install` 重写副本（旧内容先备份为 `*.bak-时间戳`），用 `python docgov.py agent-hook check` 核对副本哈希与 PostToolUse 注册情况；`install` 默认写到配置里已注册的脚本目录（可用 `--dir` 指定），只推断目录、不改 JSON 配置。加 `--register` 时会在复制后按 JSON 语义向 Claude Code / Codex 已有配置的 `hooks.PostToolUse` 追加登记（先备份原配置、回读校验；已注册不重复追加，配置缺失跳过，解析失败或结构不支持时整体不写入）；文件不存在的配置不会新建。`check` 在副本漂移、脚本缺失或未注册时退出 1，配置不存在则跳过。DSH 使用同一命令并加 `--dsh-hooks <dsh-hooks.json>`（或设环境变量 `DOCGOV_DSH_HOOKS`），其中路径来自其桥接插件的 `configPath`。Claude Code 与 Codex 的 `hooks.json` 里加入同一段：
 
 ```json
 {
@@ -129,7 +130,7 @@ checks:
 }
 ```
 
-没有钩子机制的 Agent（如 DSH）在项目 `AGENTS.md` 里约定收尾前执行 `python scripts/docgov_hook.py --full` 或 `python scripts/doc_health.py --hook`；`pre-commit` 与 CI 仍作为最后闸门。
+没有钩子机制的 Agent 在项目 `AGENTS.md` 里约定收尾前执行 `python scripts/docgov_hook.py --full` 或 `python scripts/doc_health.py --hook`；`pre-commit` 与 CI 仍作为最后闸门。
 
 ## 事实入口
 

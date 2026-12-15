@@ -48,6 +48,23 @@ class HookPayloadTest(unittest.TestCase):
             ["docs/a.md", "docs/b.md", "docs/c.md"],
         )
 
+    def test_extracts_dsh_apply_patch_input(self):
+        payload = {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "apply_patch",
+            "tool_input": {
+                "input": (
+                    "*** Begin Patch\n"
+                    "*** Update File: docs/a.md\n"
+                    "@@\n"
+                    "-old\n"
+                    "+new\n"
+                    "*** End Patch\n"
+                )
+            },
+        }
+        self.assertEqual(extract_changed_paths(payload), ["docs/a.md"])
+
     def test_extracts_generic_files_list(self):
         self.assertEqual(
             extract_changed_paths({"files": ["docs/a.md", "docs/b.md"]}),
