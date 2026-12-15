@@ -4,6 +4,7 @@ root_allow:
   - SECURITY.md
   - CONTRIBUTING.md
   - CHANGELOG.md
+  - .github
   - docgov.py
   - docgov
   - templates

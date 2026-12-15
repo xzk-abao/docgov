@@ -47,6 +47,7 @@ python docgov.py audit <项目路径>             # 审计治理缺口与未登�
 | `templates/project/` | 安装到项目的托管文件：`doc_health.py`、`check_contract.py`、`pre-commit` |
 | `templates/skeleton/` | 新项目契约骨架：README / AGENTS / CLAUDE / contract.yaml / scripts README |
 | `tests/` | 标准库 `unittest` 测试套件与夹具 |
+| `.github/workflows/` | GitHub Actions CI：ubuntu/windows × Python 3.10/3.12，跑测试与自检 |
 | `contract.yaml` | 本仓库自用契约（dogfooding） |
 
 ## 使用方式
@@ -115,6 +116,8 @@ python docgov.py run .                      # 用本仓库 contract.yaml 自检
 ```
 
 预期：测试输出 `OK`；`docgov.py run .` 退出码 0。`doctor` 用于已执行 `init` 安装托管基座的目标项目，本源仓库本身就是基座，无需自我安装。
+
+CI：`.github/workflows/ci.yml` 在 push / PR 时跑 ubuntu-latest 与 windows-latest，Python 3.10 与 3.12 矩阵，执行全量测试与自检。
 
 ## 状态
 

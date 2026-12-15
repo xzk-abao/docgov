@@ -13,6 +13,7 @@
 - `links` 支持 `<...>` 目标与大小写不敏感的 URL scheme；`sync --check` 与 `--force` 改为互斥。
 - `git` 子进程调用收敛到 `docgov/gitutil.py`；移除未使用的 `artifact_dirs`、`safe_existing`；`runner --hook` 保留为旧钩子兼容参数；`pre-commit` 逃生口更名为 `DOCGOV_SKIP=1`（`FRESHNESS_SKIP=1` 仍兼容）。
 - `audit` 的 `README.md` 日期占位检查忽略代码示例；诊断行号为 `0` 时不再渲染 `:0`。
+- 新增 GitHub Actions CI：ubuntu/windows × Python 3.10/3.12，执行全量测试与仓库自检。
 
 ## 0.1.0 — 2026-12-15
 
