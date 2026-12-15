@@ -65,7 +65,7 @@ class HookRootTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         nested = root / "docs" / "deep"
         nested.mkdir(parents=True)
-        self.assertEqual(find_project_root(nested), root)
+        self.assertEqual(find_project_root(nested), root.resolve())
 
     def test_returns_none_outside_project(self):
         tmp = tempfile.TemporaryDirectory()
