@@ -1,0 +1,51 @@
+# docgov 项目根契约配置（零依赖子集 YAML：标量、字符串列表、checks 映射列表）
+# 根目录允许的额外入口文件/目录（支持通配符）；未登记的根目录 Markdown 会告警
+root_allow: []
+# 根目录登记：README 目录地图没提到的条目，可在这里补充允许（支持通配符）
+root_entries: []
+# 额外扫描垃圾文件（日志/临时文件）的目录，只扫一层；data_dirs 里的不扫
+scan_dirs:
+  - docs
+  - scripts
+# 数据/保留目录：不参与扫描（仍建议在 README 目录地图登记）
+data_dirs: []
+# 垃圾扫描忽略的相对路径或文件名（支持通配符）
+ignore: []
+
+# 信息保鲜：扫描范围必须显式配置，否则检查按配置失败处理
+freshness_include:
+  - README.md
+  - docs
+freshness_exclude_prefixes:
+  - docs/changes
+  - docs/incidents
+freshness_days: 90
+
+# 内部链接：扫描范围必须显式配置
+link_include:
+  - README.md
+  - AGENTS.md
+  - CLAUDE.md
+  - docs
+# off（默认，只查 Markdown 相对链接）| obsidian（额外查 wikilink/嵌入）
+link_wikilinks: off
+link_anchors: false
+
+# 检查注册表：只有这里登记的检查才会运行，未登记脚本不会自动执行
+checks:
+  - id: contract
+    name: 项目契约
+    runtime: builtin
+    path: contract
+  - id: workspace
+    name: 工作区
+    runtime: builtin
+    path: workspace
+  - id: freshness
+    name: 信息保鲜
+    runtime: builtin
+    path: freshness
+  - id: links
+    name: 内部链接
+    runtime: builtin
+    path: links

@@ -1,0 +1,122 @@
+---
+owner: docgov contributors
+status: active
+last_verified: 2026-12-15
+review_due: 2027-03-15
+---
+
+# docgov
+
+项目根文件夹的文档治理工具：**通用基座 + 项目专属检查**，只依赖 Python 标准库（3.10+）。
+
+- 通用基座（本仓库，唯一事实源）：四个内置检查槽位、检查编排器、托管文件清单与同步/诊断命令。
+- 项目专属逻辑：各项目 `scripts/local/` 下的检查器或文档工具，在项目自己的 `contract.yaml` 显式登记后才执行。
+- 不替项目决定业务语义：知识库、文档中心等专属规则留在项目侧；基础检查只通过 `contract.yaml` 配置范围。
+
+## 快速开始
+
+```bash
+python docgov.py init <项目路径>              # 安装托管基座、生成契约骨架、挂 pre-commit
+cd <项目路径>
+python scripts/doc_health.py                  # 按 contract.yaml 的 checks 注册表体检
+```
+
+已有项目升级或核对托管文件：
+
+```bash
+python docgov.py sync <项目路径> --check      # 只查看差异，不写入
+python docgov.py sync <项目路径>              # 同步未被本地改动的托管文件
+python docgov.py doctor <项目路径>            # 诊断安装、清单与检查注册表
+python docgov.py audit <项目路径>             # 审计治理缺口与未登记的本地脚本
+```
+
+常用选项：`init --dry-run` 预览；`init --force` 覆盖内容不同的托管文件（不碰其他文件）；`init --no-hooks` 不设钩子；`init --subrepo-hooks` 给项目根下的 git 子仓挂共享 pre-commit；`init --no-docs` 不生成文档中心索引。
+
+## 目录地图
+
+| 路径 | 用途 |
+|---|---|
+| `docgov.py` | 命令行入口（init / check / run / audit / sync / doctor） |
+| `docgov/cli.py` | 初始化、审计与命令分发 |
+| `docgov/config.py` | `contract.yaml` 零依赖解析（标量、列表、`checks` 注册表） |
+| `docgov/manifest.py` | 托管文件清单、哈希/权限、`sync` 与 `doctor` |
+| `docgov/runner.py` | 检查编排器：固定 cwd、超时、输出上限、退出码汇总 |
+| `docgov/checks/` | 四个内置通用检查器：`contract`、`workspace`、`freshness`、`links` |
+| `templates/project/` | 安装到项目的托管文件：`doc_health.py`、`check_contract.py`、`pre-commit` |
+| `templates/skeleton/` | 新项目契约骨架：README / AGENTS / CLAUDE / contract.yaml / scripts README |
+| `tests/` | 标准库 `unittest` 测试套件与夹具 |
+| `contract.yaml` | 本仓库自用契约（dogfooding） |
+
+## 使用方式
+
+### 检查注册表
+
+只有 `contract.yaml` 的 `checks` 里登记的检查才会执行；未登记的脚本不会被自动发现或执行。四类 runtime：
+
+```yaml
+checks:
+  - id: contract            # 唯一标识（重复即配置错误）
+    name: 项目契约
+    runtime: builtin        # builtin | python | node
+    path: contract          # builtin 名，或项目内脚本相对路径
+  - id: docs-links
+    name: 文档中心链接
+    runtime: node
+    path: docs/tools/check-links.mjs
+    args: [--strict]
+    timeout: 120
+    enabled: true
+```
+
+- `builtin` 可用：`contract`、`workspace`、`freshness`、`links`。
+- `python` / `node` 脚本必须是项目内相对路径（拒绝绝对路径与 `..` 逃逸），由编排器以固定 `cwd=项目根` 启动，不经 shell，带超时与输出上限。
+- 未配置 `checks`、全部被禁用、登记了缺失脚本、重复 id、扫描 0 个文件都按配置失败处理（退出码 2），不会静默通过。
+
+### 外部检查协议
+
+- 退出码：`0` 通过；`1` 有发现（findings）；`2` 配置/运行失败；其他非零按失败处理。
+- 可选 JSON Lines 诊断（每行一个 JSON 对象）：`{"schema_version":1,"file":"docs/a.md","line":3,"severity":"error|warning","code":"X1","message":"..."}`。非 JSON 输出原样展示（截断到 64 KiB）。
+- 环境变量：`DOCGOV_PROJECT_ROOT`、`DOCGOV_CHECK_ID`、`PYTHONUTF8=1`。
+
+### 四个内置槽位
+
+| 槽位 | 查什么 | 主要配置 |
+|---|---|---|
+| `contract` | README/AGENTS/CLAUDE 入口、必需小节、README frontmatter 保鲜、根目录临时文件、`scripts/README.md` 登记、子契约父链接 | `root_allow`、`scripts_index_exempt` |
+| `workspace` | 根目录登记、垃圾文件、根/扫描目录符号链接越界、大文件阈值、git 子仓未提交改动；不要求项目根是 git 仓库 | `root_allow`、`root_entries`、`scan_dirs`、`data_dirs`、`ignore`、`workspace_large_warn_mb`、`workspace_large_error_mb` |
+| `freshness` | 会过期的值是否带 `↳ 源` 标记、`核对 YYYY-MM-DD` 是否超期；围栏代码块与行内反引号示例不算现状值，带日期的文件或目录视为当日快照不扫；不扫描任何记忆目录 | `freshness_include`（必填）、`freshness_exclude`、`freshness_exclude_prefixes`、`freshness_exclude_files`、`freshness_days` |
+| `links` | Markdown 相对链接可达、不越出项目根；可选 Obsidian 风格 wikilink/嵌入/附件/锚点 | `link_include`（必填）、`link_exclude`、`link_wikilinks`、`link_anchors`、`link_attachments_dir` |
+
+### 托管文件与清单
+
+`init` 把通用基座安装到项目的 `scripts/docgov/`、`scripts/doc_health.py`、`scripts/check_contract.py`、`scripts/git-hooks/pre-commit`，并写入 `scripts/.docgov.json`：schema 版本、工具版本、上游提交（工具仓不是 git 根时记 `unversioned`）、每个托管文件的 sha256 与权限位。
+
+- `sync --check` 列出缺失、可更新与本地改动冲突，并显示 unified diff。
+- `sync` 只写未被本地改动的托管文件；存在本地改动冲突时**一个文件都不写**，除非显式 `--force`。从不删除或覆盖未托管文件。
+- `doctor` 检查 Python 版本、契约解析、检查注册表、托管文件哈希是否与清单一致，以及已安装版本是否落后于当前工具仓。
+- `pre-commit` 在找不到 Python、找不到项目根或体检非零时一律阻断提交，不再静默跳过（`FRESHNESS_SKIP=1` 是唯一显式逃生口）。
+
+## 事实入口
+
+- 结构/口径：本文件；安装与清单行为以 `docgov/` 源码为准。
+- 版本号：唯一来源是 `docgov/__init__.py` 的 `__version__`。
+- 过程记录：本仓库提交历史；变更说明见 `CHANGELOG.md`。
+- 安全基线：`SECURITY.md`。
+- 已知不在本仓库范围：文档中心（`gen-index.mjs` 等）暂缓；项目侧文档工具通过 `checks` 注册接入。
+
+## 验证
+
+```bash
+python -m unittest discover -s tests        # 标准库 unittest；Windows 无符号链接权限时 1 项跳过
+python docgov.py run .                      # 用本仓库 contract.yaml 自检
+```
+
+预期：测试输出 `OK`；`docgov.py run .` 退出码 0。`doctor` 用于已执行 `init` 安装托管基座的目标项目，本源仓库本身就是基座，无需自我安装。
+
+## 状态
+
+- owner：docgov contributors
+- 最后核对：2026-12-15
+- 下次复核：2027-03-15
+- 许可证：MIT（见 `LICENSE`）
+- 不包含：任何个人路径、内网地址、凭据或特定项目的数据目录清单

@@ -1,0 +1,45 @@
+#!/bin/sh
+# 项目根预提交检查（由 docgov 托管，勿手改）。
+# 项目根 = 从 git 根向上找到同时含 contract.yaml 与 scripts/doc_health.py 的目录；
+# 子仓把 core.hooksPath 指向本项目 scripts/git-hooks 即可复用。
+# 临时跳过：FRESHNESS_SKIP=1 git commit ...
+[ "$FRESHNESS_SKIP" = "1" ] && exit 0
+
+GIT_ROOT=$(git rev-parse --show-toplevel) || exit 1
+PROJECT_ROOT=$GIT_ROOT
+LEVEL=0
+while [ ! -f "$PROJECT_ROOT/contract.yaml" ] || [ ! -f "$PROJECT_ROOT/scripts/doc_health.py" ]; do
+  PARENT=$(dirname "$PROJECT_ROOT")
+  if [ "$PARENT" = "$PROJECT_ROOT" ] || [ "$LEVEL" -ge 5 ]; then
+    echo "提交中止：上层未找到 contract.yaml + scripts/doc_health.py（docgov 项目根识别失败）" >&2
+    exit 1
+  fi
+  PROJECT_ROOT=$PARENT
+  LEVEL=$((LEVEL + 1))
+done
+
+DENY_FILE="$PROJECT_ROOT/scripts/git-hooks/deny-branches"
+if [ -f "$DENY_FILE" ]; then
+  BRANCH=$(git -C "$GIT_ROOT" branch --show-current)
+  if [ -n "$BRANCH" ] && tr -d '\r' < "$DENY_FILE" | grep -qxF "$BRANCH"; then
+    echo "提交中止：项目规则禁止在 $BRANCH 分支提交（见 $DENY_FILE）" >&2
+    exit 1
+  fi
+fi
+
+PY=$(command -v python || command -v python3)
+if [ -z "$PY" ]; then
+  echo "提交中止：找不到 python（需要 Python 3.10+；修复后重试，或 FRESHNESS_SKIP=1 git commit 临时跳过）" >&2
+  exit 1
+fi
+
+cd "$PROJECT_ROOT" || exit 1
+export PYTHONIOENCODING=utf-8
+export PYTHONUTF8=1
+
+if ! "$PY" "$PROJECT_ROOT/scripts/doc_health.py"; then
+  echo ""
+  echo "提交中止：项目检查有发现或配置失败。先处理，或 FRESHNESS_SKIP=1 git commit 临时跳过。"
+  exit 1
+fi
+exit 0

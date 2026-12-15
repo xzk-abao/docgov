@@ -1,0 +1,50 @@
+# docgov 仓库自用契约（dogfooding）
+root_allow:
+  - LICENSE
+  - SECURITY.md
+  - CONTRIBUTING.md
+  - CHANGELOG.md
+  - docgov.py
+  - docgov
+  - templates
+  - tests
+root_entries: []
+scan_dirs:
+  - templates
+  - tests
+data_dirs: []
+ignore: []
+
+freshness_include:
+  - README.md
+  - SECURITY.md
+freshness_days: 90
+
+link_include:
+  - README.md
+  - SECURITY.md
+  - CONTRIBUTING.md
+  - CHANGELOG.md
+  - AGENTS.md
+  - CLAUDE.md
+link_wikilinks: off
+link_anchors: false
+
+# 检查注册表：只有这里登记的检查才会运行
+checks:
+  - id: contract
+    name: 项目契约
+    runtime: builtin
+    path: contract
+  - id: workspace
+    name: 工作区
+    runtime: builtin
+    path: workspace
+  - id: freshness
+    name: 信息保鲜
+    runtime: builtin
+    path: freshness
+  - id: links
+    name: 内部链接
+    runtime: builtin
+    path: links

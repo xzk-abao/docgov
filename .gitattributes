@@ -1,0 +1,4 @@
+# Keep repository text files LF on every platform, especially POSIX hook scripts.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
