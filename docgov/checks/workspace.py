@@ -12,6 +12,7 @@ import fnmatch
 from pathlib import Path
 
 from ..config import Contract
+from ..gitutil import git_output
 from ..paths import inside, read_text
 from ..results import CheckOutcome, Diagnostic
 from .contract import (
@@ -48,22 +49,10 @@ def _git_subdirs(path: Path) -> list[Path]:
 
 
 def _git_status_count(repo: Path) -> int | None:
-    import subprocess
-
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    output = git_output(repo, "status", "--porcelain", timeout=30)
+    if output is None:
         return None
-    if proc.returncode != 0:
-        return None
-    return sum(1 for line in proc.stdout.splitlines() if line.strip())
+    return sum(1 for line in output.splitlines() if line.strip())
 
 
 def run(root: Path, contract: Contract) -> CheckOutcome:
@@ -110,6 +99,9 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
             continue
         if entry.is_file() and entry.name.lower().endswith(".md"):
             continue  # 根目录 Markdown 由契约检查管，避免重复告警
+        if _is_junk_file(entry.name):
+            # 根目录临时文件归契约检查（错误），日志类由本检查的垃圾规则负责
+            continue
         if (
             entry.name.lower() in STANDARD_ROOT
             or _root_entry_allowed(entry.name, readme_text, allow)
@@ -170,9 +162,11 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
             continue
         if entry.name.lower() in excluded:
             continue
+        if is_temp_name(entry.name):
+            continue  # 根目录临时文件由契约检查独占，避免重复报告
         if not _ignored(entry.name, entry.name, ignore) and _is_junk_file(entry.name):
             warnings.append(f"疑似临时/日志文件：{entry.name}（确认无引用后清理）")
-        if entry.name.lower().endswith(".md") or is_temp_name(entry.name):
+        if entry.name.lower().endswith(".md"):
             continue
         if _ignored(entry.name, entry.name, ignore):
             continue

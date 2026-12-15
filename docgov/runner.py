@@ -29,6 +29,7 @@ class RunReport:
     contract: Contract
     outcomes: list[CheckOutcome] = field(default_factory=list)
     config_errors: list[str] = field(default_factory=list)
+    config_warnings: list[str] = field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -46,6 +47,7 @@ class RunReport:
             "root": str(self.root),
             "exit_code": self.exit_code,
             "config_errors": self.config_errors,
+            "config_warnings": self.config_warnings,
             "checks": [
                 {
                     "id": item.check_id,
@@ -249,6 +251,7 @@ def run_all(root: Path) -> RunReport:
     root = Path(root).resolve()
     contract = parse_contract(root / "contract.yaml")
     report = RunReport(root=root, contract=contract)
+    report.config_warnings = list(contract.warnings)
     if not root.is_dir():
         report.config_errors.append(f"项目根不存在或不是目录：{root}")
         return report
@@ -277,8 +280,13 @@ def format_report(report: RunReport) -> str:
         lines.append(f"结论：{len(report.config_errors)} 个配置错误，检查未通过")
         return "\n".join(lines)
 
+    if report.config_warnings:
+        lines.append("配置警告：")
+        for item in report.config_warnings:
+            lines.append(f"  [WARN] {item}")
+
     total_errors = 0
-    total_warnings = 0
+    total_warnings = len(report.config_warnings)
     for outcome in report.outcomes:
         spec = next(
             (item for item in report.contract.checks if item.check_id == outcome.check_id),
@@ -303,10 +311,14 @@ def format_report(report: RunReport) -> str:
             + _format_stats(outcome.stats)
         )
         for item in errors:
-            location = f"{item.file}:{item.line} " if item.file else ""
+            location = f"{item.file}:{item.line} " if item.file and item.line else (
+                f"{item.file} " if item.file else ""
+            )
             lines.append(f"  [FAIL] {location}{item.message}")
         for item in warnings:
-            location = f"{item.file}:{item.line} " if item.file else ""
+            location = f"{item.file}:{item.line} " if item.file and item.line else (
+                f"{item.file} " if item.file else ""
+            )
             lines.append(f"  [WARN] {location}{item.message}")
         if outcome.output:
             for line in outcome.output.splitlines()[:60]:
@@ -328,7 +340,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="文档治理体检（按 contract.yaml 注册表执行）")
     parser.add_argument("--root", type=Path, default=None, help="项目根目录")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
-    parser.add_argument("--hook", action="store_true", help="兼容旧调用；不改变检查行为")
+    parser.add_argument("--hook", action="store_true", help="兼容旧钩子调用；不改变检查行为")
     args = parser.parse_args(argv)
     base = args.root or root or Path.cwd()
     report = run_all(base)

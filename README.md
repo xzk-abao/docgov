@@ -40,6 +40,7 @@ python docgov.py audit <项目路径>             # 审计治理缺口与未登�
 | `docgov.py` | 命令行入口（init / check / run / audit / sync / doctor） |
 | `docgov/cli.py` | 初始化、审计与命令分发 |
 | `docgov/config.py` | `contract.yaml` 零依赖解析（标量、列表、`checks` 注册表） |
+| `docgov/gitutil.py` | git 子进程统一入口（失败返回 `None`，供各检查复用） |
 | `docgov/manifest.py` | 托管文件清单、哈希/权限、`sync` 与 `doctor` |
 | `docgov/runner.py` | 检查编排器：固定 cwd、超时、输出上限、退出码汇总 |
 | `docgov/checks/` | 四个内置通用检查器：`contract`、`workspace`、`freshness`、`links` |
@@ -71,7 +72,8 @@ checks:
 
 - `builtin` 可用：`contract`、`workspace`、`freshness`、`links`。
 - `python` / `node` 脚本必须是项目内相对路径（拒绝绝对路径与 `..` 逃逸），由编排器以固定 `cwd=项目根` 启动，不经 shell，带超时与输出上限。
-- 未配置 `checks`、全部被禁用、登记了缺失脚本、重复 id、扫描 0 个文件都按配置失败处理（退出码 2），不会静默通过。
+- 检查项的 `description` 会在 `doctor` 输出中展示；`contract.yaml` 未知顶层键按配置警告列出（不阻断，但会提示拼写错误）。
+- 未配置 `checks`、全部被禁用、登记了缺失脚本、重复 id、`freshness`/`links` 扫描 0 个文件都按配置失败处理（退出码 2），不会静默通过。
 
 ### 外部检查协议
 
@@ -83,19 +85,19 @@ checks:
 
 | 槽位 | 查什么 | 主要配置 |
 |---|---|---|
-| `contract` | README/AGENTS/CLAUDE 入口、必需小节、README frontmatter 保鲜、根目录临时文件、`scripts/README.md` 登记、子契约父链接 | `root_allow`、`scripts_index_exempt` |
-| `workspace` | 根目录登记、垃圾文件、根/扫描目录符号链接越界、大文件阈值；`scan_dirs` 可纳入非 Git 子项目/子仓（只扫一层），git 子仓自动纳入并检查未提交改动；不要求项目根是 git 仓库 | `root_allow`、`root_entries`、`scan_dirs`、`data_dirs`、`ignore`、`workspace_large_warn_mb`、`workspace_large_error_mb` |
-| `freshness` | 会过期的值是否带 `↳ 源` 标记、`核对 YYYY-MM-DD` 是否超期；围栏代码块与行内反引号示例不算现状值，带日期的文件或目录视为当日快照不扫；不扫描任何记忆目录 | `freshness_include`（必填）、`freshness_exclude`、`freshness_exclude_prefixes`、`freshness_exclude_files`、`freshness_days` |
-| `links` | Markdown 相对链接可达、不越出项目根；可选 Obsidian 风格 wikilink/嵌入/附件/锚点 | `link_include`（必填）、`link_exclude`、`link_wikilinks`、`link_anchors`、`link_attachments_dir` |
+| `contract` | README/AGENTS/CLAUDE 入口、必需小节、README frontmatter 保鲜、根目录临时文件、`scripts/README.md` 登记、子契约父链接（父链接必须是真实可解析的 Markdown 链接；自身是治理单位时不要求；独立子契约目录只校验父链接，不套项目根要求） | `root_allow`、`root_entries`、`scripts_index_exempt` |
+| `workspace` | 根目录登记、垃圾文件、根/扫描目录符号链接越界、大文件阈值；`scan_dirs` 可纳入非 Git 子项目/子仓（只扫一层），git 子仓自动纳入并检查未提交改动；不要求项目根是 git 仓库；根目录临时文件归 `contract` 独占，避免重复报告 | `root_allow`、`root_entries`、`scan_dirs`、`data_dirs`、`ignore`、`workspace_large_warn_mb`、`workspace_large_error_mb` |
+| `freshness` | 会过期的值是否带 `↳ 源` 标记、`核对 YYYY-MM-DD` 是否超期；围栏代码块与行内反引号示例不算现状值，带日期的文件或目录视为当日快照不扫；不扫描任何记忆目录；超大/不可读文件按 `FRESH-SKIPPED` 告警 | `freshness_include`（必填）、`freshness_exclude`、`freshness_exclude_prefixes`、`freshness_exclude_files`、`freshness_days` |
+| `links` | Markdown 相对链接可达、不越出项目根（Markdown `#锚点` 不校验）；可选 Obsidian 风格 wikilink/嵌入/附件/锚点；支持 `<...>` 目标与大小写不敏感的 URL scheme；超大/不可读文件按 `LINK-SKIPPED` 告警，且不对其误报锚点缺失 | `link_include`（必填）、`link_exclude`、`link_wikilinks`、`link_anchors`、`link_attachments_dir` |
 
 ### 托管文件与清单
 
-`init` 把通用基座安装到项目的 `scripts/docgov/`、`scripts/doc_health.py`、`scripts/check_contract.py`、`scripts/git-hooks/pre-commit`，并写入 `scripts/.docgov.json`：schema 版本、工具版本、上游提交（工具仓不是 git 根时记 `unversioned`）、每个托管文件的 sha256 与权限位。
+`init` 把通用基座安装到项目的 `scripts/docgov/`、`scripts/doc_health.py`、`scripts/check_contract.py`、`scripts/git-hooks/pre-commit`，并写入 `scripts/.docgov.json`：schema 版本、工具版本、上游提交与未提交标记（`upstream_dirty`）、每个托管文件的 sha256 与权限位。`init` 生成的 `AGENTS.md` 把项目根写成相对路径 `.`，不写入机器相关绝对路径。
 
-- `sync --check` 列出缺失、可更新与本地改动冲突，并显示 unified diff。
+- `sync --check` 列出缺失、可更新与本地改动冲突，并显示 unified diff；`--check` 与 `--force` 互斥。
 - `sync` 只写未被本地改动的托管文件；存在本地改动冲突时**一个文件都不写**，除非显式 `--force`。从不删除或覆盖未托管文件。
-- `doctor` 检查 Python 版本、契约解析、检查注册表、托管文件哈希是否与清单一致，以及已安装版本是否落后于当前工具仓。
-- `pre-commit` 在找不到 Python、找不到项目根或体检非零时一律阻断提交，不再静默跳过（`FRESHNESS_SKIP=1` 是唯一显式逃生口）。
+- `doctor` 检查 Python 版本、契约解析、检查注册表、托管文件哈希是否与清单一致，以及已安装版本是否落后于当前工具仓；`contract.yaml` 的未知配置项与检查项 `description` 也在该命令输出中展示。
+- `pre-commit` 在找不到 Python、找不到项目根或体检非零时一律阻断提交，不再静默跳过（`DOCGOV_SKIP=1` 是唯一显式逃生口，旧名 `FRESHNESS_SKIP=1` 仍兼容）。
 
 ## 事实入口
 

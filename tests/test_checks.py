@@ -1,12 +1,15 @@
 import datetime as dt
 import importlib
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from support import make_project, write
 
+from docgov.cli import init_repo
 from docgov.config import parse_contract
 
 
@@ -81,6 +84,44 @@ class ContractCheckTest(unittest.TestCase):
         self.assertEqual(outcome.exit_code, 1)
         self.assertTrue(any("README frontmatter 缺字段" in d.message for d in outcome.errors()))
 
+    def test_root_entries_allow_silences_non_entry_markdown(self):
+        write(self.root, "extra.md", "# extra\n")
+        contract_path = self.root / "contract.yaml"
+        text = contract_path.read_text(encoding="utf-8").replace(
+            "root_entries: []", "root_entries:\n  - extra.md"
+        )
+        contract_path.write_text(text, encoding="utf-8", newline="\n")
+        outcome = _run("contract", self.root)
+        self.assertFalse(any("extra.md" in d.message for d in outcome.diagnostics))
+
+    @unittest.skipUnless(shutil.which("git"), "git not installed")
+    def test_governance_root_ignores_outer_agents(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        outer = Path(tmp.name) / "outer"
+        outer.mkdir()
+        subprocess.run(["git", "init", "-q", str(outer)], check=True, capture_output=True)
+        write(outer, "AGENTS.md", "# outer\n\n## 命令\n\n## 边界\n")
+        root = outer / "proj"
+        self.assertEqual(init_repo(root, install_hooks=False).exit_code, 0)
+        outcome = _run("contract", root)
+        self.assertFalse(any("父契约" in d.message for d in outcome.diagnostics))
+
+    def test_child_agents_requires_real_link_not_template_boilerplate(self):
+        sub = self.root / "sub"
+        sub.mkdir()
+        template = (self.root / "AGENTS.md").read_text(encoding="utf-8")
+        (sub / "AGENTS.md").write_text(template, encoding="utf-8")
+        outcome = _run("contract", sub)
+        self.assertTrue(any("缺少父契约链接" in d.message for d in outcome.errors()))
+
+        (sub / "AGENTS.md").write_text(
+            "父契约：[../AGENTS.md](../AGENTS.md)\n\n" + template, encoding="utf-8"
+        )
+        outcome = _run("contract", sub)
+        self.assertEqual(outcome.exit_code, 0, [d.message for d in outcome.diagnostics])
+        self.assertEqual(outcome.errors(), [])
+
 
 class WorkspaceCheckTest(unittest.TestCase):
     BASE = (
@@ -154,6 +195,19 @@ class WorkspaceCheckTest(unittest.TestCase):
             self.skipTest("当前环境不允许创建符号链接")
         outcome = _run("workspace", self.root)
         self.assertTrue(any("符号链接指向项目外：scripts/escape.md" in d.message for d in outcome.errors()))
+
+    def test_root_temp_file_is_not_double_reported(self):
+        write(self.root, "notes.tmp", "x")
+        outcome = _run("workspace", self.root)
+        messages = "\n".join(d.message for d in outcome.diagnostics)
+        self.assertNotIn("notes.tmp", messages)
+
+    def test_root_log_file_warns_once(self):
+        write(self.root, "debug.log", "x")
+        outcome = _run("workspace", self.root)
+        messages = [d.message for d in outcome.diagnostics if "debug.log" in d.message]
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("疑似临时/日志文件", messages[0])
 
 
 class FreshnessCheckTest(unittest.TestCase):
@@ -298,6 +352,13 @@ class FreshnessCheckTest(unittest.TestCase):
         self.assertFalse(hasattr(module, "scan_memory"))
         self.assertFalse(hasattr(module, "default_memory_dir"))
 
+    def test_oversized_file_is_reported_not_silently_skipped(self):
+        write(self.root, "guide.md", "x" * (2 * 1024 * 1024 + 10))
+        outcome = _run("freshness", self.root)
+        self.assertEqual(outcome.exit_code, 1)
+        self.assertTrue(any(d.code == "FRESH-SKIPPED" for d in outcome.diagnostics))
+        self.assertEqual(outcome.stats["files_skipped"], 1)
+
 
 class LinksCheckTest(unittest.TestCase):
     BASE = (
@@ -402,6 +463,34 @@ class LinksCheckTest(unittest.TestCase):
         outcome = _run("links", self.root)
         self.assertEqual(outcome.exit_code, 2)
         self.assertIn("路径不存在", outcome.output)
+
+    def test_oversized_file_is_reported_not_silently_skipped(self):
+        write(self.root, "docs/big.md", "[x](missing.md)\n" + "x" * (2 * 1024 * 1024 + 10))
+        outcome = _run("links", self.root)
+        self.assertEqual(outcome.exit_code, 1)
+        self.assertTrue(any(d.code == "LINK-SKIPPED" for d in outcome.diagnostics))
+        self.assertEqual(outcome.stats["files_skipped"], 1)
+        self.assertEqual(outcome.stats["links_checked"], 0)
+
+    def test_skipped_note_does_not_report_missing_heading(self):
+        text = (
+            "link_include:\n  - README.md\n  - docs\n"
+            "link_wikilinks: obsidian\nlink_anchors: true\n"
+            "checks:\n  - id: links\n    runtime: builtin\n    path: links\n"
+        )
+        _set_contract(self.root, text)
+        write(self.root, "docs/big.md", "# Section\n" + "x" * (2 * 1024 * 1024 + 10))
+        write(self.root, "docs/a.md", "![[big#Section]]\n")
+        outcome = _run("links", self.root)
+        self.assertEqual(outcome.errors(), [])
+        self.assertTrue(any(d.code == "LINK-SKIPPED" for d in outcome.diagnostics))
+        self.assertFalse(any("标题不存在" in d.message for d in outcome.diagnostics))
+
+    def test_angle_bracket_and_uppercase_scheme_links(self):
+        write(self.root, "docs/my doc.md", "# x\n")
+        write(self.root, "docs/a.md", "[ok](<my doc.md>)\n[ext](HTTP://example.com/x)\n")
+        outcome = _run("links", self.root)
+        self.assertEqual(outcome.exit_code, 0, [d.message for d in outcome.diagnostics])
 
 
 if __name__ == "__main__":

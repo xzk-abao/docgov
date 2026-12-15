@@ -13,11 +13,11 @@ import fnmatch
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 from ..config import Contract, parse_contract
+from ..gitutil import git_output
 from ..paths import read_text
 from ..results import CheckOutcome, Diagnostic
 
@@ -81,26 +81,78 @@ SCRIPT_INDEX_EXEMPT_NAMES = {"README.md", ".gitkeep", ".docgov.json"}
 SCRIPT_INDEX_EXEMPT_SUFFIXES = {".pyc", ".pyo"}
 # 托管基座内部模块不逐个写进项目 scripts/README.md
 SCRIPT_INDEX_DEFAULT_EXEMPT = ("scripts/docgov",)
+FENCED_CODE = re.compile(r"```.*?```", re.S)
+INLINE_CODE = re.compile(r"`[^`\n]*`")
+MD_LINK = re.compile(r"\[([^\]]+)\]\((?:<([^>\n]+)>|([^)\s]+))\)")
+LINK_LABEL_HINT = re.compile(r"父契约|parent", re.I)
+
+
+def _mask_code(text: str) -> str:
+    """去掉围栏与行内代码，避免模板里的示例链接被当成真实父契约链接。"""
+    return INLINE_CODE.sub("", FENCED_CODE.sub("", text))
 
 
 def read(path: Path) -> str:
     return read_text(path)
 
 
-def run_git(path: Path, *args: str) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(path), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout.strip()
+def find_governance_root(path: Path) -> Path | None:
+    """从当前路径向上找治理单位（含 contract.yaml 的目录）。"""
+    current = path
+    while True:
+        if (current / "contract.yaml").is_file():
+            return current
+        if current == current.parent:
+            return None
+        current = current.parent
+
+
+def find_parent_agents(path: Path, governance_root: Path) -> Path | None:
+    """在治理单位范围内向上找最近父 AGENTS.md（含治理单位根）。"""
+    parent = path.parent
+    while True:
+        candidate = parent / "AGENTS.md"
+        if candidate.is_file():
+            return candidate
+        if parent == governance_root or parent == parent.parent:
+            return None
+        parent = parent.parent
+
+
+def has_parent_link(text: str, base: Path, parent: Path) -> bool:
+    """父契约必须是真实可解析的链接，模板里的示例文本不算。"""
+    plain = _mask_code(text)
+    if not LINK_LABEL_HINT.search(plain):
+        return False
+    for match in MD_LINK.finditer(plain):
+        target = match.group(2) or match.group(3) or ""
+        if not target or target.startswith("#"):
+            continue
+        candidate = Path(os.path.normpath(os.path.join(str(base), target.split("#")[0])))
+        try:
+            if os.path.normcase(str(candidate.resolve())) == os.path.normcase(str(parent.resolve())):
+                return True
+        except (OSError, RuntimeError):
+            continue
+    return False
+
+
+def check_child_parent(path: Path, errors: list, warnings: list) -> None:
+    # 自身就是治理单位（项目根）时不要求父契约，Git 只是可选增强
+    if (path / "contract.yaml").is_file():
+        return
+    governance = find_governance_root(path)
+    if governance is None:
+        return
+    agents = path / "AGENTS.md"
+    if not agents.is_file():
+        return
+    parent = find_parent_agents(path, governance)
+    if parent is None:
+        warnings.append("子目录 AGENTS.md 未找到父契约 AGENTS.md")
+        return
+    if not has_parent_link(read(agents), path, parent):
+        errors.append(f"子契约 {agents} 缺少父契约链接（父：{parent}）")
 
 
 def parse_frontmatter(text: str) -> dict:
@@ -206,7 +258,7 @@ def check_artifacts(
         entries = list(path.iterdir())
     except OSError:
         return
-    allow = contract.list_value("root_allow")
+    allow = contract.list_value("root_allow") + contract.list_value("root_entries")
     gitignore = read(path / ".gitignore").lstrip("﻿") if is_git else ""
 
     for entry in entries:
@@ -295,43 +347,6 @@ def check_scripts_index(path: Path, contract: Contract, errors: list[str]) -> No
             )
 
 
-def find_parent_agents(path: Path, git_root: Path | None) -> Path | None:
-    parent = path.parent
-    while True:
-        candidate = parent / "AGENTS.md"
-        if candidate.is_file():
-            return candidate
-        if parent == parent.parent:
-            return None
-        if git_root is not None and os.path.normcase(str(parent)) == os.path.normcase(str(git_root)):
-            return None
-        parent = parent.parent
-
-
-def check_child_parent(path: Path, errors: list, warnings: list) -> None:
-    git_root_text = run_git(path, "rev-parse", "--show-toplevel")
-    if not git_root_text:
-        return
-    git_root = Path(git_root_text).resolve()
-    try:
-        current = path.resolve()
-    except OSError:
-        return
-    if os.path.normcase(str(current)) == os.path.normcase(str(git_root)):
-        return
-
-    agents = path / "AGENTS.md"
-    if not agents.is_file():
-        return
-    parent = find_parent_agents(current, git_root)
-    if parent is None:
-        warnings.append("子目录 AGENTS.md 未找到父契约 AGENTS.md")
-        return
-    text = read(agents)
-    if not re.search(r"父契约|parent", text, re.I) or "AGENTS.md" not in text:
-        errors.append(f"子契约 {agents} 缺少父契约链接（父：{parent}）")
-
-
 def check_claude_adapter(path: Path, errors: list, warnings: list) -> None:
     claude = path / "CLAUDE.md"
     agents = path / "AGENTS.md"
@@ -359,38 +374,40 @@ def run(
     if not root.is_dir():
         errors.append(f"路径不是目录：{root}")
     else:
-        git_root_text = run_git(root, "rev-parse", "--show-toplevel")
+        git_root_text = git_output(root, "rev-parse", "--show-toplevel")
         is_git = git_root_text is not None
-        is_subdir = False
-        if git_root_text:
-            try:
-                is_subdir = os.path.normcase(str(root)) != os.path.normcase(
-                    str(Path(git_root_text).resolve())
-                )
-            except OSError:
-                is_subdir = False
+        governed = (root / "contract.yaml").is_file()
         readme = root / "README.md"
         agents = root / "AGENTS.md"
+        agents_text = read(agents) if agents.is_file() else ""
+        child_mode = False
+        if not governed and agents_text:
+            governance = find_governance_root(root)
+            if governance is not None:
+                parent = find_parent_agents(root, governance)
+                child_mode = bool(parent and has_parent_link(agents_text, root, parent))
 
-        if not readme.is_file():
-            errors.append("缺少 README.md")
+        if child_mode:
+            # 子契约目录不是独立治理单位：只校验父链接，不套项目根要求
+            check_headings("AGENTS.md", agents_text, CHILD_AGENTS_SPEC, errors, warnings)
         else:
-            text = read(readme)
-            check_headings("README.md", text, README_SPEC, errors, warnings)
-            check_readme_freshness(text, errors, warnings, today)
+            if not readme.is_file():
+                errors.append("缺少 README.md")
+            else:
+                text = read(readme)
+                check_headings("README.md", text, README_SPEC, errors, warnings)
+                check_readme_freshness(text, errors, warnings, today)
 
-        if not agents.is_file():
-            errors.append("缺少 AGENTS.md")
-        else:
-            agents_text = read(agents)
-            has_parent = bool(re.search(r"父契约|parent", agents_text, re.I)) and "AGENTS.md" in agents_text
-            spec = CHILD_AGENTS_SPEC if (is_subdir and has_parent) else AGENTS_SPEC
-            check_headings("AGENTS.md", agents_text, spec, errors, warnings)
+            if not agents.is_file():
+                errors.append("缺少 AGENTS.md")
+            else:
+                check_headings("AGENTS.md", agents_text, AGENTS_SPEC, errors, warnings)
+
+            check_claude_adapter(root, errors, warnings)
+            check_artifacts(root, is_git, contract, errors, warnings)
+            check_scripts_index(root, contract, errors)
 
         check_child_parent(root, errors, warnings)
-        check_claude_adapter(root, errors, warnings)
-        check_artifacts(root, is_git, contract, errors, warnings)
-        check_scripts_index(root, contract, errors)
 
     diagnostics = [Diagnostic("error", item, code="CONTRACT") for item in errors]
     diagnostics += [Diagnostic("warning", item, code="CONTRACT") for item in warnings]
@@ -409,6 +426,43 @@ def run(
     )
 
 
+def apply_contract_warnings(
+    outcome: CheckOutcome, contract: Contract, *, strict: bool = False
+) -> None:
+    """把 contract.yaml 解析警告并入结果；strict 时警告也升级为失败。"""
+    if not contract.warnings:
+        return
+    outcome.diagnostics.extend(
+        Diagnostic("warning", item, code="CONTRACT-CONFIG") for item in contract.warnings
+    )
+    if strict and outcome.exit_code == 0:
+        outcome.exit_code = 1
+
+
+def render_result(path: Path, outcome: CheckOutcome, *, as_json: bool) -> str:
+    """供工具仓 CLI 与托管单跑入口共用的输出，避免两处格式漂移。"""
+    errors = [item.message for item in outcome.diagnostics if item.severity == "error"]
+    warnings = [item.message for item in outcome.diagnostics if item.severity == "warning"]
+    if as_json:
+        return json.dumps(
+            {
+                "path": str(path),
+                "errors": errors,
+                "warnings": warnings,
+                "ok": outcome.exit_code == 0,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    lines = [f"检查 {path}"]
+    for item in errors:
+        lines.append(f"  [FAIL] {item}")
+    for item in warnings:
+        lines.append(f"  [WARN] {item}")
+    lines.append(f"结论：{len(errors)} 个错误，{len(warnings)} 个警告")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -421,23 +475,8 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(args.path).resolve()
     contract = parse_contract(path / "contract.yaml")
     outcome = run(path, contract, strict=args.strict)
-    errors = [item.message for item in outcome.diagnostics if item.severity == "error"]
-    warnings = [item.message for item in outcome.diagnostics if item.severity == "warning"]
-    if args.json:
-        payload = {
-            "path": str(path),
-            "errors": errors,
-            "warnings": warnings,
-            "ok": outcome.exit_code == 0,
-        }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-    else:
-        print(f"检查 {path}")
-        for item in errors:
-            print(f"  [FAIL] {item}")
-        for item in warnings:
-            print(f"  [WARN] {item}")
-        print(f"结论：{len(errors)} 个错误，{len(warnings)} 个警告")
+    apply_contract_warnings(outcome, contract, strict=args.strict)
+    print(render_result(path, outcome, as_json=args.json))
     return outcome.exit_code
 
 

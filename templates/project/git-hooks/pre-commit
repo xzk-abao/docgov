@@ -2,8 +2,8 @@
 # 项目根预提交检查（由 docgov 托管，勿手改）。
 # 项目根 = 从 git 根向上找到同时含 contract.yaml 与 scripts/doc_health.py 的目录；
 # 子仓把 core.hooksPath 指向本项目 scripts/git-hooks 即可复用。
-# 临时跳过：FRESHNESS_SKIP=1 git commit ...
-[ "$FRESHNESS_SKIP" = "1" ] && exit 0
+# 临时跳过：DOCGOV_SKIP=1 git commit ...（旧名 FRESHNESS_SKIP=1 仍兼容）
+if [ "$DOCGOV_SKIP" = "1" ] || [ "$FRESHNESS_SKIP" = "1" ]; then exit 0; fi
 
 GIT_ROOT=$(git rev-parse --show-toplevel) || exit 1
 PROJECT_ROOT=$GIT_ROOT
@@ -29,7 +29,7 @@ fi
 
 PY=$(command -v python || command -v python3)
 if [ -z "$PY" ]; then
-  echo "提交中止：找不到 python（需要 Python 3.10+；修复后重试，或 FRESHNESS_SKIP=1 git commit 临时跳过）" >&2
+  echo "提交中止：找不到 python（需要 Python 3.10+；修复后重试，或 DOCGOV_SKIP=1 git commit 临时跳过）" >&2
   exit 1
 fi
 
@@ -39,7 +39,7 @@ export PYTHONUTF8=1
 
 if ! "$PY" "$PROJECT_ROOT/scripts/doc_health.py"; then
   echo ""
-  echo "提交中止：项目检查有发现或配置失败。先处理，或 FRESHNESS_SKIP=1 git commit 临时跳过。"
+  echo "提交中止：项目检查有发现或配置失败。先处理，或 DOCGOV_SKIP=1 git commit 临时跳过。"
   exit 1
 fi
 exit 0

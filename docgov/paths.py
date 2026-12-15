@@ -16,36 +16,49 @@ def inside(root: Path, candidate: Path) -> bool:
         return False
 
 
-def safe_existing(root: Path, rel: str) -> Path | None:
-    """只接受项目内已存在的普通路径；符号链接逃逸到项目外时拒绝。"""
-    candidate = root / rel
-    if not inside(root, candidate) or not candidate.exists():
-        return None
-    return candidate
+def read_text_status(
+    path: Path, *, max_bytes: int = MAX_TEXT_BYTES
+) -> tuple[str, str | None]:
+    """读取文本并返回 (text, skip_reason)；reason 非空时调用方必须报告而未读到内容。"""
+    if path.is_symlink() and not inside(path.parent, path):
+        return "", "符号链接指向项目外，未读取"
+    try:
+        if path.stat().st_size > max_bytes:
+            return "", f"文件超过 {max_bytes // (1024 * 1024)} MiB，未读取"
+        data = path.read_bytes()
+    except OSError as error:
+        return "", f"无法读取：{error}"
+    for encoding in ("utf-8", "gbk"):
+        try:
+            return data.decode(encoding), None
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="ignore"), None
 
 
 def read_text(path: Path, *, max_bytes: int = MAX_TEXT_BYTES) -> str:
-    if path.is_symlink() and not inside(path.parent, path):
-        return ""
-    try:
-        if path.stat().st_size > max_bytes:
-            return ""
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
+    return read_text_status(path, max_bytes=max_bytes)[0]
 
 
-def walk_files(root: Path, base: Path, suffixes: tuple[str, ...] = (".md",)):
-    """遍历时不跟随目录符号链接，不离开项目根。"""
+def walk_files(
+    root: Path,
+    base: Path,
+    suffixes: tuple[str, ...] = (".md",),
+    *,
+    skip_dirs: set[str] | frozenset[str] | None = None,
+):
+    """遍历时不跟随目录符号链接，不离开项目根；skip_dirs 在遍历阶段剪枝。"""
     if not base.is_dir() or not inside(root, base):
         return
+    hard_skip = {".git", "node_modules", "__pycache__"}
+    skip = hard_skip | {name.lower() for name in (skip_dirs or ())}
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         current = Path(dirpath)
         dirnames[:] = [
             name
             for name in dirnames
-            if not (current / name).is_symlink()
-            and (current / name).name not in {".git", "node_modules", "__pycache__"}
+            if name.lower() not in skip
+            and not (current / name).is_symlink()
         ]
         for name in sorted(filenames):
             path = current / name

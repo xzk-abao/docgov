@@ -17,7 +17,6 @@ LIST_KEYS = {
     "scan_dirs",
     "data_dirs",
     "ignore",
-    "artifact_dirs",
     "freshness_include",
     "freshness_exclude",
     "freshness_exclude_prefixes",
@@ -69,6 +68,7 @@ class Contract:
     values: dict[str, Any] = field(default_factory=dict)
     checks: list[CheckSpec] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     saw_checks_key: bool = False
 
     def list_value(self, key: str) -> list[str]:
@@ -179,8 +179,9 @@ def parse_contract(path: Path) -> Contract:
                 else:
                     contract.values[key] = value
                 continue
-            if raw:
-                contract.values[key] = _scalar_value(raw)
+            contract.warnings.append(
+                f"contract.yaml:{lineno}: 未知配置项 {key}（已忽略，确认是否拼写错误）"
+            )
             continue
 
         # 缩进行：先处理 args 的块列表续行

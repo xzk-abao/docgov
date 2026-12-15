@@ -16,35 +16,28 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from ..config import Contract
-from ..paths import inside, read_text, walk_files
+from ..paths import inside, read_text_status, walk_files
 from ..results import CheckOutcome, Diagnostic
 
 HARD_SKIP_PARTS = {
     ".git", ".obsidian", ".claude", "node_modules", ".codegraph",
     "__pycache__", ".venv",
 }
-LINK = re.compile(r"\]\(([^)\s]+)\)")
+LINK = re.compile(r"\]\((?:<([^>\n]+)>|([^)\s]+))\)")
 WIKI = re.compile(r"!?\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
-EXTERNAL = ("http://", "https://", "mailto:", "file:", "vscode-file:", "#", "<")
+SCHEME = re.compile(r"^(?:http|https|mailto|file|vscode-file):", re.I)
 ATTACH_EXT = (
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".canvas", ".mp4", ".webm",
     ".mp3", ".wav",
 )
 
 
-def _read(path: Path) -> str:
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return ""
-    if len(data) > 2 * 1024 * 1024:
-        return ""
-    for encoding in ("utf-8", "gbk"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="ignore")
+def _link_target(match: re.Match) -> str:
+    return match.group(1) or match.group(2) or ""
+
+
+def _is_external(target: str) -> bool:
+    return target.startswith("#") or bool(SCHEME.match(target))
 
 
 def _in_code(text: str, pos: int) -> bool:
@@ -65,7 +58,7 @@ def _line_of(text: str, pos: int) -> int:
 
 def _collect(
     root: Path, contract: Contract
-) -> tuple[dict[str, Path], list[str], list[str]]:
+) -> tuple[dict[str, Path], list[str]]:
     include = contract.list_value("link_include")
     exclude = set(contract.list_value("link_exclude")) | HARD_SKIP_PARTS
     missing: list[str] = []
@@ -82,7 +75,7 @@ def _collect(
         if not target.is_dir():
             missing.append(f"link_include 路径不存在：{entry}")
             continue
-        for path in walk_files(root, target, (".md",)):
+        for path in walk_files(root, target, (".md",), skip_dirs=exclude):
             try:
                 rel_file = path.relative_to(root).as_posix()
             except ValueError:
@@ -97,7 +90,7 @@ def _collect(
         if any(rel_file == e or rel_file.startswith(e.rstrip("/") + "/") for e in exclude):
             continue
         result[rel_file] = notes[rel_file]
-    return result, missing, include
+    return result, missing
 
 
 def _index_assets(root: Path, contract: Contract) -> dict[str, Path]:
@@ -108,7 +101,7 @@ def _index_assets(root: Path, contract: Contract) -> dict[str, Path]:
     base = root / rel
     if not base.is_dir() or not inside(root, base):
         return assets
-    for path in walk_files(root, base, ATTACH_EXT):
+    for path in walk_files(root, base, ATTACH_EXT, skip_dirs=HARD_SKIP_PARTS):
         assets.setdefault(path.name, path)
     return assets
 
@@ -131,7 +124,7 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
         )
     check_anchors = bool(contract.scalar("link_anchors", True))
 
-    notes, missing, _ = _collect(root, contract)
+    notes, missing = _collect(root, contract)
     if missing:
         return CheckOutcome(check_id="links", exit_code=2, output="；".join(missing))
     if not notes:
@@ -144,8 +137,15 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
     texts: dict[str, str] = {}
     headings: dict[str, set[str]] = {}
     by_name: dict[str, str] = {}
+    skipped: set[str] = set()
+    diagnostics: list[Diagnostic] = []
     for rel_file, path in notes.items():
-        text = _read(path)
+        text, skip_reason = read_text_status(path)
+        if skip_reason:
+            skipped.add(rel_file)
+            diagnostics.append(
+                Diagnostic("warning", f"未扫描：{skip_reason}", file=rel_file, code="LINK-SKIPPED")
+            )
         texts[rel_file] = text
         by_name.setdefault(path.stem, rel_file)
         heads: set[str] = set()
@@ -161,10 +161,12 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
 
     for rel_file, path in notes.items():
         text = texts[rel_file]
+        if rel_file in skipped:
+            continue
         dirname = path.parent
         for match in LINK.finditer(text):
-            target = match.group(1)
-            if target.startswith(EXTERNAL) or _in_code(text, match.start()):
+            target = _link_target(match)
+            if _is_external(target) or _in_code(text, match.start()):
                 continue
             bare = unquote(target.split("#")[0]).replace("%20", " ")
             if not bare:
@@ -208,6 +210,9 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
             if not resolved:
                 broken.append((rel_file, _line_of(text, match.start()), match.group(0)))
                 continue
+            if resolved in skipped:
+                # 目标文件未读完，无法校验锚点；文件级 LINK-SKIPPED 已报告
+                continue
             if check_anchors and anchor and not anchor.startswith("^"):
                 if anchor.strip() not in headings.get(resolved, set()):
                     broken.append(
@@ -227,7 +232,7 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
                         )
                     )
 
-    diagnostics = [
+    diagnostics += [
         Diagnostic("error", item, file=rel, line=line, code="LINK-BROKEN")
         for rel, line, item in broken
     ]
@@ -235,5 +240,9 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
         check_id="links",
         exit_code=1 if diagnostics else 0,
         diagnostics=diagnostics,
-        stats={"files_scanned": len(notes), "links_checked": checked},
+        stats={
+            "files_scanned": len(notes),
+            "files_skipped": len(skipped),
+            "links_checked": checked,
+        },
     )

@@ -6,9 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,9 +14,10 @@ from pathlib import Path
 from . import TOOL_NAME, __version__
 from .checks import contract as contract_check
 from .config import parse_contract
+from .gitutil import git_output
 from .manifest import (
     MANIFEST_REL,
-    _apply_mode,
+    apply_mode,
     apply_sync,
     build_manifest,
     doctor,
@@ -79,22 +78,6 @@ class AuditResult:
     registered: list[str] = field(default_factory=list)
 
 
-def _git(target: Path, *args: str) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(target), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout.strip()
-
-
 def _existing_git_hooks(target: Path) -> list[str]:
     hooks_dir = target / ".git" / "hooks"
     if not hooks_dir.is_dir():
@@ -122,7 +105,7 @@ def _unhooked_git_subrepos(target: Path) -> list[str]:
     return [
         name
         for name in _git_subrepos(target)
-        if _git(target / name, "config", "--get", "core.hooksPath")
+        if git_output(target / name, "config", "--get", "core.hooksPath")
         != "../scripts/git-hooks"
     ]
 
@@ -157,15 +140,15 @@ def _render_readme(name: str, owner: str, today: dt.date) -> str:
     return text
 
 
-def _render_agents(target: Path, name: str, branch: str) -> str:
+def _render_agents(name: str, branch: str) -> str:
     text = (SKELETON / "AGENTS.template.md").read_text(encoding="utf-8")
-    return text.replace("<repo>", name).replace("<path>", str(target)).replace("<branch>", branch)
+    return text.replace("<repo>", name).replace("<branch>", branch)
 
 
 def _install_subrepo_hooks(target: Path, result: InitResult, *, dry_run: bool) -> None:
     for name in _git_subrepos(target):
         repo = target / name
-        current = _git(repo, "config", "--get", "core.hooksPath")
+        current = git_output(repo, "config", "--get", "core.hooksPath")
         if current == "../scripts/git-hooks":
             result.subrepo_hooks_configured.append(name)
             continue
@@ -183,7 +166,7 @@ def _install_subrepo_hooks(target: Path, result: InitResult, *, dry_run: bool) -
         if dry_run:
             result.warnings.append(f"dry-run：未为 git 子仓 {name} 设置 core.hooksPath")
             continue
-        if _git(repo, "config", "core.hooksPath", "../scripts/git-hooks") is None:
+        if git_output(repo, "config", "core.hooksPath", "../scripts/git-hooks") is None:
             result.warnings.append(f"git 子仓 {name} 设置 core.hooksPath 失败")
         else:
             result.subrepo_hooks_configured.append(name)
@@ -210,10 +193,10 @@ def init_repo(
         result.errors.append(f"项目根不是目录：{target}")
         return result
     name = name or target.name
-    owner = owner or _git(target, "config", "--get", "user.name") or "repo-owner"
+    owner = owner or git_output(target, "config", "--get", "user.name") or "repo-owner"
     branch = (
-        _git(target, "symbolic-ref", "--short", "HEAD")
-        or _git(target, "config", "--get", "init.defaultBranch")
+        git_output(target, "symbolic-ref", "--short", "HEAD")
+        or git_output(target, "config", "--get", "init.defaultBranch")
         or "main"
     )
     today = dt.date.today()
@@ -225,7 +208,7 @@ def init_repo(
 
     skeleton_files = {
         "README.md": _render_readme(name, owner, today),
-        "AGENTS.md": _render_agents(target, name, branch),
+        "AGENTS.md": _render_agents(name, branch),
         "CLAUDE.md": (SKELETON / "CLAUDE.template.md").read_text(encoding="utf-8"),
         "contract.yaml": contract_text,
         "scripts/README.md": (SKELETON / "scripts-README.template.md").read_text(encoding="utf-8"),
@@ -277,7 +260,7 @@ def init_repo(
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
-            _apply_mode(dest, rel)
+            apply_mode(dest, rel)
         manifest = build_manifest()
         manifest_file = target / MANIFEST_REL
         manifest_file.parent.mkdir(parents=True, exist_ok=True)
@@ -291,7 +274,7 @@ def init_repo(
         if dry_run:
             result.warnings.append("dry-run：未执行 git config core.hooksPath")
         else:
-            current = _git(target, "config", "--get", "core.hooksPath")
+            current = git_output(target, "config", "--get", "core.hooksPath")
             if current == "scripts/git-hooks":
                 result.hooks_configured = True
             elif current:
@@ -305,7 +288,7 @@ def init_repo(
                         f"已有 .git/hooks 钩子：{', '.join(existing)}；未设置 core.hooksPath；"
                         "请手动合并 scripts/git-hooks/pre-commit"
                     )
-                elif _git(target, "config", "core.hooksPath", "scripts/git-hooks") is None:
+                elif git_output(target, "config", "core.hooksPath", "scripts/git-hooks") is None:
                     result.warnings.append("设置 core.hooksPath 失败；请手动执行 git config")
                 else:
                     result.hooks_configured = True
@@ -335,6 +318,7 @@ def audit_repo(target: Path) -> AuditResult:
     outcome = contract_check.run(target, contract)
     result.errors.extend(item.message for item in outcome.diagnostics if item.severity == "error")
     result.warnings.extend(item.message for item in outcome.diagnostics if item.severity == "warning")
+    result.warnings.extend(contract.warnings)
 
     slot_map = (
         ("项目契约", "contract"),
@@ -377,7 +361,7 @@ def audit_repo(target: Path) -> AuditResult:
                 )
 
     if (target / ".git").exists():
-        hooks_path = _git(target, "config", "--get", "core.hooksPath")
+        hooks_path = git_output(target, "config", "--get", "core.hooksPath")
         if hooks_path == "scripts/git-hooks":
             pass
         elif hooks_path:
@@ -431,7 +415,7 @@ def audit_repo(target: Path) -> AuditResult:
         found.update(match.group(0) for match in ANGLE_PLACEHOLDER.finditer(plain))
         if found:
             result.warnings.append(f"{name} 存在未填占位：{'、'.join(sorted(found))}")
-        if name == "README.md" and "YYYY-MM-DD" in text:
+        if name == "README.md" and "YYYY-MM-DD" in plain:
             result.warnings.append("README.md 仍有 YYYY-MM-DD 占位")
 
     add_plan = result.plan.append
@@ -509,23 +493,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
     path = Path(args.path).resolve()
     contract = parse_contract(path / "contract.yaml")
     outcome = contract_check.run(path, contract, strict=args.strict)
-    errors = [item.message for item in outcome.diagnostics if item.severity == "error"]
-    warnings = [item.message for item in outcome.diagnostics if item.severity == "warning"]
-    if args.json:
-        print(
-            json.dumps(
-                {"path": str(path), "errors": errors, "warnings": warnings, "ok": outcome.exit_code == 0},
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-    else:
-        print(f"检查 {path}")
-        for item in errors:
-            print(f"  [FAIL] {item}")
-        for item in warnings:
-            print(f"  [WARN] {item}")
-        print(f"结论：{len(errors)} 个错误，{len(warnings)} 个警告")
+    contract_check.apply_contract_warnings(outcome, contract, strict=args.strict)
+    print(contract_check.render_result(path, outcome, as_json=args.json))
     return outcome.exit_code
 
 
@@ -648,6 +617,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         f"  Python {sys.version_info.major}.{sys.version_info.minor}；"
         f"工具版本 {info.get('tool_version', '(未安装)')}；"
         f"上游提交 {str(info.get('upstream_commit', '(未知)'))[:12]}"
+        + ("（安装时工具仓有未提交改动）" if info.get("upstream_dirty") else "")
     )
     print(
         f"  已登记检查 {info.get('checks_registered', 0)} 项，启用 {info.get('checks_enabled', 0)} 项"
@@ -706,8 +676,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sync_p = sub.add_parser("sync", help="检查/同步托管文件与清单")
     sync_p.add_argument("path")
-    sync_p.add_argument("--check", action="store_true", help="只检查差异，不写入")
-    sync_p.add_argument("--force", action="store_true", help="覆盖被本地改动的托管文件")
+    sync_mode = sync_p.add_mutually_exclusive_group()
+    sync_mode.add_argument("--check", action="store_true", help="只检查差异，不写入")
+    sync_mode.add_argument("--force", action="store_true", help="覆盖被本地改动的托管文件")
 
     doctor_p = sub.add_parser("doctor", help="诊断安装、清单与检查注册表")
     doctor_p.add_argument("path")

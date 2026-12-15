@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 from ..config import Contract
-from ..paths import inside, read_text, walk_files
+from ..paths import inside, read_text_status, walk_files
 from ..results import CheckOutcome, Diagnostic
 
 HARD_SKIP_PARTS = {
@@ -71,7 +71,7 @@ def _iter_notes(
         if not target.is_dir():
             missing.append(f"freshness_include 路径不存在：{entry}")
             continue
-        for path in walk_files(root, target, (".md",)):
+        for path in walk_files(root, target, (".md",), skip_dirs=exclude_parts):
             try:
                 rel_file = path.relative_to(root).as_posix()
             except ValueError:
@@ -211,8 +211,20 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
 
     today = dt.date.today()
     diagnostics: list[Diagnostic] = []
+    skipped = 0
     for path, rel in notes:
-        atext = read_text(path)
+        atext, skip_reason = read_text_status(path)
+        if skip_reason:
+            skipped += 1
+            diagnostics.append(
+                Diagnostic(
+                    "warning",
+                    f"未扫描：{skip_reason}",
+                    file=rel,
+                    code="FRESH-SKIPPED",
+                )
+            )
+            continue
         unmarked, stale = scan_note(atext, days, today)
         for no, label, snippet in unmarked:
             diagnostics.append(
@@ -238,5 +250,5 @@ def run(root: Path, contract: Contract) -> CheckOutcome:
         check_id="freshness",
         exit_code=1 if diagnostics else 0,
         diagnostics=diagnostics,
-        stats={"files_scanned": len(notes), "findings": len(diagnostics)},
+        stats={"files_scanned": len(notes), "files_skipped": skipped, "findings": len(diagnostics)},
     )

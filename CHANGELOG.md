@@ -1,10 +1,18 @@
 # 变更记录
 
-## 未发布
+## 0.2.0 — 2026-12-15
 
 - 治理不再以 Git 为前提：非 Git 项目根与非 Git 子项目/子仓同样适用；`init` 仅在存在未挂 pre-commit 的 git 子仓时告警，纯非 Git 项目不再提示未安装钩子。
 - `contract` 的 README frontmatter 与 `AGENTS.md` 要求不再因项目根不是 git 仓库而降级为警告。
 - 文档明确 `scan_dirs` 可纳入非 Git 子项目/子仓；git 子仓自动纳入一层扫描并检查未提交改动。
+- 治理边界收紧：自身带 `contract.yaml` 的目录视为治理单位，不再要求父契约（修复项目根嵌在无关 Git 仓库时的误报）；子契约父链接必须是真实可解析的 Markdown 链接，模板中的示例文本不再算数；子契约目录只校验父链接，不再套用项目根的 README/产物/脚本索引要求。
+- 根目录临时文件由 `contract` 独占报告，`workspace` 不再重复告警；`root_entries` 与 `contract` 的根入口允许清单统一。
+- `freshness` / `links` 对超大或不可读文件输出 `FRESH-SKIPPED` / `LINK-SKIPPED` 警告，不再静默通过；排除目录在遍历阶段剪枝；`links` 不再对未读完的文件误报锚点缺失。
+- `contract.yaml` 未知顶层键产生配置警告（不阻断），并计入 `run` 总结论；`doctor` 展示检查项 `description`，`upstream_dirty` 明确标注为安装时快照。
+- 托管清单新增 `upstream_dirty`；`init` 生成的 `AGENTS.md` 项目根改为相对路径 `.`。
+- `links` 支持 `<...>` 目标与大小写不敏感的 URL scheme；`sync --check` 与 `--force` 改为互斥。
+- `git` 子进程调用收敛到 `docgov/gitutil.py`；移除未使用的 `artifact_dirs`、`safe_existing`；`runner --hook` 保留为旧钩子兼容参数；`pre-commit` 逃生口更名为 `DOCGOV_SKIP=1`（`FRESHNESS_SKIP=1` 仍兼容）。
+- `audit` 的 `README.md` 日期占位检查忽略代码示例；诊断行号为 `0` 时不再渲染 `:0`。
 
 ## 0.1.0 — 2026-12-15
 

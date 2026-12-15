@@ -7,20 +7,20 @@ import difflib
 import hashlib
 import json
 import os
-import shutil
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import TOOL_NAME, __version__
 from .config import parse_contract
+from .gitutil import git_output
 
 MANIFEST_REL = "scripts/.docgov.json"
 MANIFEST_SCHEMA = 2
 PACKAGE_FILES = (
     "__init__.py",
     "config.py",
+    "gitutil.py",
     "paths.py",
     "results.py",
     "runner.py",
@@ -74,7 +74,7 @@ def file_mode(rel: str) -> str:
     return "0755" if rel in EXECUTABLE_FILES else "0644"
 
 
-def _apply_mode(path: Path, rel: str) -> None:
+def apply_mode(path: Path, rel: str) -> None:
     try:
         if rel in EXECUTABLE_FILES:
             os.chmod(path, 0o755)
@@ -89,34 +89,33 @@ def _apply_mode(path: Path, rel: str) -> None:
         pass
 
 
-def _git(repo: Path, *args: str) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout.strip()
-
-
 def upstream_commit(repo: Path | None = None) -> str:
     base = Path(repo) if repo else repo_root()
-    top = _git(base, "rev-parse", "--show-toplevel")
+    top = git_output(base, "rev-parse", "--show-toplevel")
     if top:
         try:
             if os.path.normcase(str(Path(top).resolve())) == os.path.normcase(str(base.resolve())):
-                commit = _git(base, "rev-parse", "HEAD")
+                commit = git_output(base, "rev-parse", "HEAD")
                 if commit:
                     return commit
         except OSError:
             pass
     return "unversioned"
+
+
+def upstream_dirty(repo: Path | None = None) -> bool:
+    """工具仓是否处于未提交状态；清单记录提交哈希时需要标注。"""
+    base = Path(repo) if repo else repo_root()
+    top = git_output(base, "rev-parse", "--show-toplevel")
+    if not top:
+        return False
+    try:
+        if os.path.normcase(str(Path(top).resolve())) != os.path.normcase(str(base.resolve())):
+            return False
+    except OSError:
+        return False
+    status = git_output(base, "status", "--porcelain")
+    return bool(status)
 
 
 def build_manifest(repo: Path | None = None, today: dt.date | None = None) -> dict:
@@ -131,6 +130,7 @@ def build_manifest(repo: Path | None = None, today: dt.date | None = None) -> di
         "tool": TOOL_NAME,
         "version": __version__,
         "upstream_commit": upstream_commit(repo),
+        "upstream_dirty": upstream_dirty(repo),
         "updated_at": today.isoformat(),
         "files": files,
     }
@@ -280,10 +280,10 @@ def apply_sync(result: SyncResult, repo: Path | None = None) -> SyncResult:
             dest.parent.mkdir(parents=True, exist_ok=True)
             data = mapping[item.rel].read_bytes().replace(b"\r\n", b"\n")
             dest.write_bytes(data)
-            _apply_mode(dest, item.rel)
+            apply_mode(dest, item.rel)
             result.written.append(item.rel)
         elif item.action == "unchanged":
-            _apply_mode(target / item.rel, item.rel)
+            apply_mode(target / item.rel, item.rel)
     manifest = build_manifest(repo)
     path = target / MANIFEST_REL
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -312,9 +312,14 @@ def doctor(target: Path, repo: Path | None = None) -> tuple[list[str], list[str]
         )
     contract = parse_contract(target / "contract.yaml")
     errors.extend(_validate(contract, target))
+    warnings.extend(contract.warnings)
     info["checks_registered"] = len(contract.checks)
     info["checks_enabled"] = len(contract.enabled_checks())
-    info["checks"] = [f"{item.check_id}:{item.runtime}:{item.path}" for item in contract.checks]
+    info["checks"] = [
+        f"{item.check_id}:{item.runtime}:{item.path}"
+        + (f" — {item.description}" if item.description else "")
+        for item in contract.checks
+    ]
 
     manifest, error = load_manifest(target)
     if error:
@@ -322,6 +327,7 @@ def doctor(target: Path, repo: Path | None = None) -> tuple[list[str], list[str]
     if manifest:
         info["tool_version"] = manifest.get("version")
         info["upstream_commit"] = manifest.get("upstream_commit")
+        info["upstream_dirty"] = bool(manifest.get("upstream_dirty"))
         recorded = manifest.get("files", {})
         mapping = managed_sources(repo)
         for rel in sorted(mapping):

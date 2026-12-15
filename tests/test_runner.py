@@ -7,7 +7,7 @@ from pathlib import Path
 from support import append_check_contract, make_project, run_health, write
 
 from docgov.config import parse_contract
-from docgov.runner import run_all
+from docgov.runner import format_report, run_all
 
 
 def _check_block(check_id, runtime, path, args=None, timeout=10):
@@ -191,6 +191,45 @@ class RunnerTest(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertEqual(data["exit_code"], 0)
         self.assertEqual(len(data["checks"]), 4)
+
+    def test_hook_compat_flag_is_accepted(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        proc = run_health(root, "--hook")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_unknown_config_key_warns_without_failing(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        contract = root / "contract.yaml"
+        contract.write_text(
+            contract.read_text(encoding="utf-8") + "\nfreshness_days_typ: 90\n",
+            encoding="utf-8",
+        )
+        report = run_all(root)
+        self.assertEqual(report.exit_code, 0)
+        self.assertTrue(any("freshness_days_typ" in item for item in report.config_warnings))
+        text = format_report(report)
+        self.assertIn("配置警告", text)
+        # 配置警告必须计入总结论，否则会同时显示“有警告”和“0 个警告”
+        self.assertIn("结论：0 个错误，1 个警告", text)
+
+    def test_line_zero_location_does_not_render_colon_zero(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        write(
+            root,
+            "scripts/local/diag0.py",
+            "import json\n"
+            "print(json.dumps({'schema_version': 1, 'file': 'docs/a.md', 'line': 0,\n"
+            "  'severity': 'warning', 'code': 'Z0', 'message': '整篇文件级警告'},\n"
+            "  ensure_ascii=False))\n",
+        )
+        append_check_contract(root, _check_block("diag0", "python", "scripts/local/diag0.py"))
+        report = run_all(root)
+        text = format_report(report)
+        self.assertIn("docs/a.md 整篇文件级警告", text)
+        self.assertNotIn("docs/a.md:0", text)
 
     def test_node_runtime_missing_is_reported_when_registered(self):
         tmp, root = make_project()

@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -75,6 +76,31 @@ class PreCommitTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("项目根识别失败", proc.stdout + proc.stderr)
+
+    def test_skip_env_short_circuits_both_names(self):
+        shell = shutil.which("sh")
+        git = shutil.which("git")
+        if not shell or not git:
+            self.skipTest("sh 或 git 不可用")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "plain"
+        repo.mkdir()
+        subprocess.run([git, "init", "-q"], cwd=str(repo), check=True, capture_output=True)
+        for env_name in ("DOCGOV_SKIP", "FRESHNESS_SKIP"):
+            env = os.environ.copy()
+            env[env_name] = "1"
+            proc = subprocess.run(
+                [shell, str(HOOK_TEMPLATE)],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, env_name + ": " + proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

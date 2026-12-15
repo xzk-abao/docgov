@@ -18,6 +18,7 @@ class ConfigTest(unittest.TestCase):
     def test_skeleton_registry_has_four_builtin_checks(self):
         contract = parse_contract(REPO / "templates" / "skeleton" / "contract.yaml.example")
         self.assertEqual(contract.errors, [])
+        self.assertEqual(contract.warnings, [])
         self.assertTrue(contract.saw_checks_key)
         ids = [item.check_id for item in contract.checks]
         self.assertEqual(ids, ["contract", "workspace", "freshness", "links"])
@@ -91,6 +92,12 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("freshness_days 必须是整数", joined)
         self.assertIn("link_anchors 必须是 true/false", joined)
         self.assertIn("root_allow 必须是列表", joined)
+
+    def test_unknown_top_level_key_warns_and_is_ignored(self):
+        contract = self._parse("freshness_days_typ: 90\n")
+        self.assertEqual(contract.errors, [])
+        self.assertTrue(any("未知配置项" in item and "freshness_days_typ" in item for item in contract.warnings))
+        self.assertNotIn("freshness_days_typ", contract.values)
 
 
 if __name__ == "__main__":

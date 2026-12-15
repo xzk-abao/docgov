@@ -42,6 +42,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(manifest["tool"], "docgov")
         self.assertTrue(manifest["version"])
         self.assertIn("upstream_commit", manifest)
+        self.assertIn("upstream_dirty", manifest)
         mapping = managed_sources()
         self.assertEqual(set(manifest["files"]), set(mapping))
         for rel, source in mapping.items():
@@ -56,6 +57,7 @@ class ManifestTest(unittest.TestCase):
         errors, warnings, info = doctor(root)
         self.assertEqual(errors, [])
         self.assertEqual(info["checks_enabled"], 4)
+        self.assertIsInstance(info["upstream_dirty"], bool)
 
         write(root, "scripts/doc_health.py", "# 被本地改写\n")
         errors, _, _ = doctor(root)
@@ -110,6 +112,27 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(plan_sync(root, repo=repo).exit_code, 0)
 
+    def test_sync_creates_managed_file_missing_from_old_manifest(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        target = root / "scripts" / "docgov" / "gitutil.py"
+        target.unlink()
+        manifest, error = load_manifest(root)
+        self.assertIsNone(error)
+        manifest["files"].pop("scripts/docgov/gitutil.py")
+        (root / MANIFEST_REL).write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+        plan = plan_sync(root)
+        actions = {item.rel: item.action for item in plan.plans}
+        self.assertEqual(actions["scripts/docgov/gitutil.py"], "create")
+        self.assertEqual(plan.conflicts, [])
+        result = apply_sync(plan)
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(target.is_file())
+        self.assertEqual(plan_sync(root).exit_code, 0)
+
     def test_sync_force_overwrites_managed_but_never_unmanaged(self):
         tmp, root = make_project()
         self.addCleanup(tmp.cleanup)
@@ -145,6 +168,31 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         proc = subprocess.run(runner + ["sync", str(root), "--check"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 0)
+
+    def test_sync_check_and_force_are_mutually_exclusive(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        proc = subprocess.run(
+            [sys.executable, str(REPO / "docgov.py"), "sync", str(root), "--check", "--force"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("not allowed with", proc.stderr)
+
+    def test_doctor_surfaces_check_description(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        contract = root / "contract.yaml"
+        text = contract.read_text(encoding="utf-8").replace(
+            "  - id: contract\n    name: 项目契约",
+            "  - id: contract\n    name: 项目契约\n    description: 入口与契约检查",
+        )
+        contract.write_text(text, encoding="utf-8")
+        errors, warnings, info = doctor(root)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("入口与契约检查" in item for item in info["checks"]))
 
     def test_init_refuses_conflicting_managed_file_without_force(self):
         tmp = tempfile.TemporaryDirectory()
@@ -235,6 +283,32 @@ class ManifestTest(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertTrue(data["ok"])
         self.assertEqual(len(data["coverage"]["installed"]), 4)
+
+    def test_audit_ignores_date_placeholder_inside_code(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        readme = root / "README.md"
+        readme.write_text(
+            readme.read_text(encoding="utf-8") + "\n示例格式：`YYYY-MM-DD`\n",
+            encoding="utf-8",
+        )
+        result = audit_repo(root)
+        self.assertFalse(any("YYYY-MM-DD" in item for item in result.warnings))
+
+    def test_check_strict_escalates_config_warning(self):
+        tmp, root = make_project()
+        self.addCleanup(tmp.cleanup)
+        contract = root / "contract.yaml"
+        contract.write_text(
+            contract.read_text(encoding="utf-8") + "\nfreshness_days_typ: 90\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, str(REPO / "docgov.py"), "check", str(root), "--strict"],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("freshness_days_typ", proc.stdout)
 
 
 if __name__ == "__main__":
