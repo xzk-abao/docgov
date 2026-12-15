@@ -1,5 +1,10 @@
 # 变更记录
 
+## 0.4.0 — 2026-12-15
+
+- 新增 `docgov.py agent-hook check`：读取 Claude Code 与 Codex 全局钩子配置的 PostToolUse 条目，核对其中引用的 `docgov-on-edit.js` 副本是否存在、是否与 `templates/agent/docgov-on-edit.js` 一致；漂移时输出期望/实际 sha256 并以退出码 1 结束，配置文件缺失按跳过处理，只读不改配置。
+- 新增 `docgov.py agent-hook install`：把模板复制到已注册的钩子脚本目录（或 `--dir` 指定目录，无法推断时退回 `~/.claude/hooks`）；内容一致时不写，覆盖前把旧内容备份为 `*.bak-时间戳`；不修改 Claude/Codex 的 JSON 配置。
+
 ## 0.3.0 — 2026-12-15
 
 - 新增 Agent 编辑钩子：`scripts/docgov_hook.py` / `docgov.py hook` 读取 PostToolUse JSON，定位项目根，按时间窗防抖后执行完整体检；通过静默，失败退出 2 并输出报告。
@@ -7,6 +12,7 @@
 - 新增 `templates/agent/docgov-on-edit.js`：Claude Code 与 Codex 共用同一套钩子协议，向上查找项目内 `scripts/docgov_hook.py` 并转交原始 JSON；没有 docgov 的项目静默跳过。
 - 托管文件新增 `scripts/docgov_hook.py`（`0755`），`managed_sources` 与清单同步；`scripts/README.md` 模板补登记。
 - 检查保持全量而非按文件增量：链接和契约正确性是项目级的，只查改动文件会漏掉被删除或改名的链接目标。
+- GitHub Actions CI 动作升级到 `actions/checkout@v7` 与 `actions/setup-python@v7`（node24），消除 Node.js 20 弃用告警；补齐 `v0.1.0` / `v0.2.0` / `v0.3.0` 版本标签。
 
 ## 0.2.0 — 2026-12-15
 

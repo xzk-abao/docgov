@@ -31,6 +31,8 @@ python docgov.py sync <项目路径>              # 同步未被本地改动的�
 python docgov.py doctor <项目路径>            # 诊断安装、清单与检查注册表
 python docgov.py audit <项目路径>             # 审计治理缺口与未登记的本地脚本
 python docgov.py hook <项目路径>              # 防抖执行一次体检（agent 钩子同一入口）
+python docgov.py agent-hook check             # 核对全局 docgov-on-edit.js 副本与模板是否一致
+python docgov.py agent-hook install           # 把模板复制到全局钩子脚本位置（旧内容先备份）
 ```
 
 常用选项：`init --dry-run` 预览；`init --force` 覆盖内容不同的托管文件（不碰其他文件）；`init --no-hooks` 不设钩子；`init --subrepo-hooks` 给项目根下的 git 子仓挂共享 pre-commit（非 Git 子目录不需要提交钩子）；`init --no-docs` 不生成文档中心索引。
@@ -41,6 +43,7 @@ python docgov.py hook <项目路径>              # 防抖执行一次体检（a
 |---|---|
 | `docgov.py` | 命令行入口（init / check / run / audit / sync / doctor） |
 | `docgov/cli.py` | 初始化、审计与命令分发 |
+| `docgov/agent_hook.py` | 全局 Agent 钩子脚本副本的一致性检查与安装 |
 | `docgov/hook.py` | Agent 编辑钩子：解析 PostToolUse JSON、按项目根防抖、执行体检 |
 | `docgov/config.py` | `contract.yaml` 零依赖解析（标量、列表、`checks` 注册表） |
 | `docgov/gitutil.py` | git 子进程统一入口（失败返回 `None`，供各检查复用） |
@@ -111,7 +114,7 @@ checks:
 - 防抖默认 10 秒，可用 `--debounce`、`DOCGOV_HOOK_DEBOUNCE` 或 `--full` 调整；状态文件放系统临时目录，不写项目。
 - 检查保持全量：链接和契约正确性是项目级的，只查改动文件会漏掉被删除或改名的链接目标。
 - 通过时静默，失败时把报告写到 stderr 并退出 2，由 Agent 继续修复。
-- 全局钩子脚本 `templates/agent/docgov-on-edit.js` 负责向上查找 `scripts/docgov_hook.py` 并转交原始 JSON。Claude Code 与 Codex 的 `hooks.json` 里加入同一段：
+- 全局钩子脚本 `templates/agent/docgov-on-edit.js` 负责向上查找 `scripts/docgov_hook.py` 并转交原始 JSON。它需要放在项目外的固定路径，属于受管副本而非项目托管文件：模板更新后用 `python docgov.py agent-hook install` 重写副本（旧内容先备份为 `*.bak-时间戳`），用 `python docgov.py agent-hook check` 核对副本哈希与 PostToolUse 注册情况；`install` 默认写到配置里已注册的脚本目录（可用 `--dir` 指定），只推断目录、不改 JSON 配置。`check` 在副本漂移、脚本缺失或未注册时退出 1，配置不存在则跳过。Claude Code 与 Codex 的 `hooks.json` 里加入同一段：
 
 ```json
 {

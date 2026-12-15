@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""docgov 命令行：init / check / run / audit / sync / doctor / version。"""
+"""docgov 命令行：init / check / run / audit / sync / doctor / hook / agent-hook / version。"""
 
 from __future__ import annotations
 
@@ -609,6 +609,50 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return result.exit_code
 
 
+def _cmd_agent_hook_check(args: argparse.Namespace) -> int:
+    from .agent_hook import STATUS_LABELS, check_hook, template_path
+
+    items, errors = check_hook(
+        claude_settings=args.claude_settings,
+        codex_hooks=args.codex_hooks,
+    )
+    print(f"Agent 钩子检查：{template_path()}")
+    for item in items:
+        label = STATUS_LABELS.get(item.status, "[FAIL]")
+        print(f"  {label} {item.label}（{item.config}）：{item.message}")
+    for item in errors:
+        print(f"  [FAIL] {item}")
+    if errors:
+        return 2
+    problems = sum(1 for item in items if item.status not in {"ok", "skipped"})
+    if problems:
+        print(f"结论：{problems} 个问题")
+        return 1
+    print("结论：一致")
+    return 0
+
+
+def _cmd_agent_hook_install(args: argparse.Namespace) -> int:
+    from .agent_hook import install_hook, template_path
+
+    items, errors = install_hook(
+        target_dir=args.dir,
+        claude_settings=args.claude_settings,
+        codex_hooks=args.codex_hooks,
+    )
+    print(f"Agent 钩子安装：{template_path()}")
+    for item in items:
+        label = "[written]" if item.status == "written" else "[unchanged]"
+        print(f"  {label} {item.script}：{item.message}")
+    for item in errors:
+        print(f"  [FAIL] {item}")
+    if errors:
+        return 2
+    written = sum(1 for item in items if item.status == "written")
+    print(f"结论：写入 {written} 个副本；Agent 的 JSON 配置未改动")
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     target = Path(args.path).resolve()
     errors, warnings, info = doctor(target)
@@ -689,6 +733,15 @@ def build_parser() -> argparse.ArgumentParser:
     hook_p.add_argument("--full", action="store_true", help="跳过防抖，立即检查")
     hook_p.add_argument("--quiet", action="store_true", help="失败时不输出报告")
 
+    agent_p = sub.add_parser("agent-hook", help="检查/安装机器级 Agent 钩子脚本副本")
+    agent_sub = agent_p.add_subparsers(dest="agent_hook_command", required=True)
+    agent_check_p = agent_sub.add_parser("check", help="只检查副本与模板是否一致，不写入")
+    agent_install_p = agent_sub.add_parser("install", help="把模板复制到全局钩子脚本位置")
+    for item in (agent_check_p, agent_install_p):
+        item.add_argument("--claude-settings", help="Claude Code 配置文件，默认 ~/.claude/settings.json")
+        item.add_argument("--codex-hooks", help="Codex 配置文件，默认 ~/.codex/hooks.json")
+    agent_install_p.add_argument("--dir", help="目标目录；默认按配置中已注册的脚本路径推断")
+
     sub.add_parser("version", help="显示版本")
     return parser
 
@@ -711,6 +764,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_sync(args)
         if args.command == "doctor":
             return _cmd_doctor(args)
+        if args.command == "agent-hook":
+            if args.agent_hook_command == "check":
+                return _cmd_agent_hook_check(args)
+            return _cmd_agent_hook_install(args)
         if args.command == "hook":
             from .hook import main as hook_main
 
